@@ -156,4 +156,10 @@ only to the Mac's LAN IP.
   real use.
 - Server push (SSE) instead of polling. Decide this only if 1.5-second polling is too slow
   or too busy.
+- Exclusive port binding. On macOS, server.py's 0.0.0.0 bind can succeed even when another
+  process already holds 127.0.0.1 on the same port (found in T-015). Loopback requests then
+  reach the other process, while LAN posts reach bedside-dash. run.sh detects this (its
+  `/web/feed.js` probe fails and it exits), but `python3 server.py` run directly does not.
+  Decide this if it ever bites; the fix would be to refuse to start when 127.0.0.1:<port>
+  already answers.
 - TLS or stronger ingest auth. Decide this if the Mac ever leaves the trusted home LAN.

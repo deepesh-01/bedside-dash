@@ -314,7 +314,7 @@ Contract every task builds against: the "Interface contract" section of
   Mailbox, Calendar").
   (c) Send `upto: maxId` in clear and clear-by-app bodies. The server ignores it until T-013
   lands.
-  Owner: screen-builder. State: in-review. Depends on: T-005.
+  Owner: screen-builder. State: done. Depends on: T-005.
   Touches: `web/feed.js`, `web/style.css` (feed rules).
   Done when: the restart-same-seq case re-renders; at 1920x1080 with 9 items across 4 apps,
   at least 3 apps are visible; at 1280x800 with 50 items across 8 apps, at least 2 apps are
@@ -331,6 +331,9 @@ Contract every task builds against: the "Interface contract" section of
   apps at 2 items each. noScroll true and shown + per-group + "+N" equals the item count at
   0, 1, 9 and 50 items at both sizes. The XSS probe, including hostile names in the "+N more"
   line, renders as literal text.
+  Verified 2026-12-17 by privacy-reviewer: pass (exact counts across 0 to 50 items and 1 to 50 apps
+  at both sizes; restart re-render; 11 hostile names, nothing injected; no re-fit loop). The bidi
+  minor moved to T-017.
 
 - **T-013** — Clear honours `upto`. `POST /api/notifications/clear` accepts an optional int
   `upto` and removes only items with `id <= upto` (in combination with `app` if given), so
@@ -431,10 +434,26 @@ Contract every task builds against: the "Interface contract" section of
   (c) Refuse abbreviated `--port` forms (`--p`, `--po`, `--por`, and their `=` forms).
   (d) Ignore INT and TERM during cleanup (`trap '' INT TERM`), so a second Ctrl-C can't
   orphan the server.
-  Owner: feed-server. State: in-progress. Depends on: T-008.
+  Owner: feed-server. State: in-review. Depends on: T-008.
   Touches: `run.sh`.
   Done when: each case is reproduced before and fixed after, and the cold start and clean
   exit still pass.
+  Notes (feed-server, 2026-12-17): Only run.sh changed. (a) uses pre-launch detection:
+  `profile_owner()` reads the SingletonLock symlink. It counts the lock only when the pid
+  is alive and its argv carries our `--user-data-dir`. If it finds one, run.sh still runs
+  Brave to hand over the URL, then keeps its own server up until Ctrl-C. A reused server
+  is left alone. A stale lock with a dead pid starts a normal kiosk. (b) `up()` probes
+  `/web/feed.js`. A foreign server answering 200 on `/` now ends in the existing "did not
+  answer within 10 s" path with rc 1. It does not fail fast, because server.py's 0.0.0.0
+  bind succeeds next to a 127.0.0.1 listener. (c) `--p`, `--po`, `--por`, `--port` and
+  their `=` forms all give rc 2. (d) cleanup starts with `trap '' INT TERM` and a CLEANED
+  guard. The INT and TERM handlers also ignore repeats before they exit. Before the fix,
+  each case was reproduced: (a) rc 0 after 0 s with no server, (b) the foreign server was
+  reused, (c) six forms reached server.py and timed out, (d) a second group SIGINT
+  orphaned the server and the browser. After the fix, all four pass. The cold start, the
+  cold start with a stale lock, the SIGINT run with caffeinate and the reuse of a real
+  server are all clean, and nothing is left running. Harnesses:
+  /private/tmp/claude-501/s/757133540835/scratchpad/t015/h_*.sh.
 
 - **T-016** — Tests for clear `upto` (T-013) and the LAN drain cap. A LAN POST with a
   Content-Length well above `LAN_DRAIN` gets 401 or 413, and the server closes without reading
@@ -444,6 +463,16 @@ Contract every task builds against: the "Interface contract" section of
   Touches: `tests/test_server.py`.
   Done when: the suite passes, and the new tests fail against mutants without `upto` handling
   and without the LAN drain cap.
+
+- **T-017** — Bidi isolation for app names (from the T-012 review). A name containing U+202E
+  (RLO) visually reverses the rest of the "+N more" line, counts included, and the `.feed-app`
+  header has the same problem. Wrap each name in U+2068 and U+2069 (FSI/PDI) in the more-line
+  builder, and set `unicode-bidi: isolate` on `.feed-app` and on any other element showing an
+  item field next to app-controlled text.
+  Owner: screen-builder. State: todo. Depends on: T-012.
+  Touches: `web/feed.js`, `web/style.css`.
+  Done when: with the app name "\u202eMail" ahead of 12 hidden apps, the more line reads
+  correctly with the right counts, and the header shows the group count unreversed.
 
 - **T-009** — End-to-end check. Simulate the phone with a curl to the LAN IP, confirm the
   item renders on the dashboard, then do a real-phone test with the user.

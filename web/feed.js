@@ -25,7 +25,8 @@
   let lastSeq = null;
   let lastSig = "";
   let firstRender = true;
-  let seenIds = new Set();
+  let seenKeys = new Set();   // id:ts of items already shown, so restarted ids still glow
+  const itemKey = it => it.id + ":" + it.ts;
   const freshAt = new Map(); // id -> performance.now() when it first appeared
   let timeEls = [];          // [element, ts] pairs for the 30 s relative-time refresh
 
@@ -183,54 +184,99 @@
     fit(now);
   }
 
-  // Lay out every group, then walk them in order. A group that does not fit is
-  // first shown with fewer items ("+k more from app"); if even one item will not
-  // fit, it and every later group are hidden behind "+N more". Geometry is read
-  // after layout, so the result never needs a scrollbar.
+  // Fit the groups into the feed box without scrolling. Geometry is read after
+  // layout, so the result never needs a scrollbar.
+  //  1. Every group at PER_GROUP items. If that fits, done.
+  //  2. Otherwise later groups are waiting, so no app may eat the screen: every
+  //     group drops to 1 item and we count how many apps fit (at least the newest,
+  //     clipped if it must be).
+  //  3. Spare room goes back evenly: each shown group is raised to 2 items, then
+  //     to 3, as long as the last shown group still fits.
+  // Groups that still do not fit are hidden behind "+N more from <apps>".
   function fit(now) {
     if (now === undefined) now = performance.now();
     const groups = groupsCache;
+    const n = groups.length;
     timeEls = [];
     listEl.replaceChildren();
-    if (!groups.length) return;
+    if (!n) return;
 
-    const els = groups.map(g => buildGroup(g, PER_GROUP, now));
-    for (const e of els) listEl.appendChild(e);
+    const caps = new Array(n).fill(PER_GROUP);
+    let els = [];
+    // Sub-pixel rects, not rounded offsets: rounding let a card overhang by <1px.
+    const fits = k => k === 0 ||
+      els[k - 1].getBoundingClientRect().bottom <= listEl.getBoundingClientRect().bottom + 0.1;
+    function layout() {
+      timeEls = [];
+      listEl.replaceChildren();
+      els = groups.map((g, i) => buildGroup(g, caps[i], now));
+      for (const e of els) listEl.appendChild(e);
+    }
+    function setCap(i, cap) {
+      const e = buildGroup(groups[i], cap, now);
+      listEl.replaceChild(e, els[i]);
+      els[i] = e;
+      caps[i] = cap;
+    }
+    function reserveMore(on) {
+      moreEl.hidden = !on;
+      moreEl.textContent = on ? "+0 more" : ""; // one line (nowrap), so the height is final
+    }
 
-    // Reserve the "+N more" line while measuring so the result never overlaps it.
-    moreEl.textContent = "+0 more";
-    moreEl.hidden = false;
-    const limit = listEl.clientHeight;
-    const bottom = e => e.offsetTop + e.offsetHeight;
-
-    let cut = els.length;
-    for (let i = 0; i < els.length; i++) {
-      if (bottom(els[i]) <= limit) continue;
-      let fitted = false;
-      for (let cap = Math.min(PER_GROUP, groups[i].items.length) - 1; cap >= 1; cap--) {
-        const shorter = buildGroup(groups[i], cap, now);
-        listEl.replaceChild(shorter, els[i]);
-        els[i] = shorter;
-        if (bottom(shorter) <= limit) { fitted = true; break; }
+    reserveMore(false);
+    layout();
+    let k = n;
+    if (!fits(n)) {
+      caps.fill(1);
+      layout();
+      if (!fits(n)) {
+        // Some groups will be hidden: reserve the "+N more" line, then count.
+        reserveMore(true);
+        k = 0;
+        while (k < n && fits(k + 1)) k++;
+        if (k === 0) k = 1; // nothing fits at all: keep the newest group, clipped
+        for (let i = k; i < n; i++) listEl.removeChild(els[i]);
+        els.length = k;
       }
-      if (fitted) continue;
-      // Nothing fits at all: keep the newest group (clipped) rather than show nothing.
-      cut = i === 0 ? 1 : i;
-      break;
+      for (let level = 2; level <= PER_GROUP; level++) {
+        for (let i = 0; i < k; i++) {
+          if (caps[i] !== level - 1 || groups[i].items.length < level) continue;
+          setCap(i, level);
+          if (!fits(k)) setCap(i, level - 1);
+        }
+      }
     }
 
-    let hiddenCount = 0;
-    for (let i = cut; i < els.length; i++) {
-      hiddenCount += groups[i].items.length;
-      listEl.removeChild(els[i]);
-    }
     timeEls = timeEls.filter(([e]) => listEl.contains(e));
-    if (hiddenCount) {
-      moreEl.textContent = "+" + hiddenCount + " more";
+    if (k < n) {
+      let hiddenCount = 0;
+      const names = [];
+      for (let i = k; i < n; i++) {
+        hiddenCount += groups[i].items.length;
+        const name = displayApp(groups[i].app);
+        if (!names.includes(name)) names.push(name);
+      }
+      setMoreText(hiddenCount, names);
     } else {
-      moreEl.hidden = true;
-      moreEl.textContent = "";
+      reserveMore(false);
     }
+  }
+
+  // "+6 more from Mailbox, Calendar", or "... from Mailbox, Calendar and 3 others"
+  // when the names do not fit on one line. App names only ever go in via textContent.
+  function moreText(count, names, shown) {
+    let s = "+" + count + " more from " + names.slice(0, shown).join(", ");
+    const rest = names.length - shown;
+    if (rest > 0) s += " and " + rest + (rest === 1 ? " other" : " others");
+    return s;
+  }
+  function setMoreText(count, names) {
+    moreEl.hidden = false;
+    for (let shown = Math.min(names.length, 3); shown >= 1; shown--) {
+      moreEl.textContent = moreText(count, names, shown);
+      if (moreEl.scrollWidth <= moreEl.clientWidth) return;
+    }
+    // Still too wide (one very long app name): CSS ellipsis trims the first name.
   }
 
   // ---------- Actions (optimistic, then POST) ----------
@@ -253,10 +299,12 @@
     post("/api/notifications/dismiss", {id: id}, {kind: "id", id: id, done: false});
   }
   function clearApp(app) {
-    post("/api/notifications/clear", {app: app}, {kind: "app", app: app, maxId: maxId(), done: false});
+    const m = maxId();
+    post("/api/notifications/clear", {app: app, upto: m}, {kind: "app", app: app, maxId: m, done: false});
   }
   function clearAll() {
-    post("/api/notifications/clear", {}, {kind: "all", maxId: maxId(), done: false});
+    const m = maxId();
+    post("/api/notifications/clear", {upto: m}, {kind: "all", maxId: m, done: false});
   }
   clearAllEl.addEventListener("click", clearAll);
 
@@ -291,17 +339,20 @@
         const it = clean(raw);
         if (it) items.push(it);
       }
-      const sig = items.map(it => it.id).join(",");
+      // Content-aware: a server restart can land on the same seq and ids with
+      // different notifications, so id alone is not enough.
+      const sig = JSON.stringify(items.map(it => [it.id, it.ts, it.app, it.title, it.body]));
       const hadPending = pending.length;
       if (settled.length) pending = pending.filter(p => !settled.includes(p));
 
       if (data.seq !== lastSeq || sig !== lastSig || pending.length !== hadPending) {
         const t = performance.now();
         if (!firstRender) {
-          for (const it of items) if (!seenIds.has(it.id)) freshAt.set(it.id, t);
+          for (const it of items) if (!seenKeys.has(itemKey(it))) freshAt.set(it.id, t);
         }
-        seenIds = new Set(items.map(it => it.id));
-        for (const id of freshAt.keys()) if (!seenIds.has(id)) freshAt.delete(id);
+        seenKeys = new Set(items.map(itemKey));
+        const ids = new Set(items.map(it => it.id));
+        for (const id of freshAt.keys()) if (!ids.has(id)) freshAt.delete(id);
         firstRender = false;
         serverItems = items;
         lastSeq = data.seq;
