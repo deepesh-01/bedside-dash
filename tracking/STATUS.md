@@ -25,8 +25,7 @@ Never commit tokens, real notification samples, LAN IPs or WiFi names.
 - T-014 bulb offline indicator: reworked; the re-review was running at session end.
   Uncommitted web/bulb.js and web/style.css.
 - T-018 phone_seen and ping: review PASS, uncommitted server.py, waiting for T-020.
-- T-020 tests for ping and phone_seen: running at session end (also fixes
-  tests/test_server.py:672).
+- T-020 tests for ping and phone_seen: built (102 tests OK); review launched at session end.
 - T-019 dashboard "phone last seen" line: todo, after T-014 is committed.
 - T-007 phone guide: drafted.
 
