@@ -105,6 +105,7 @@ body {
   font-size: clamp(14px, 1.05vw, 20px);
 }
 .feed-app {
+  unicode-bidi: isolate; /* app name is untrusted: keep its bidi controls inside */
   min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   color: var(--accent); opacity: .85; font-weight: 600; letter-spacing: .02em;
 }
@@ -127,10 +128,12 @@ body {
 .feed-item + .feed-item { border-top: 1px solid var(--line); border-top-left-radius: 0; border-top-right-radius: 0; }
 .feed-text { min-width: 0; }
 .feed-title {
+  unicode-bidi: isolate;
   font-size: clamp(20px, 1.75vw, 34px); line-height: 1.22; font-weight: 600; color: var(--fg);
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
 .feed-body {
+  unicode-bidi: isolate;
   margin-top: 2px;
   font-size: clamp(16px, 1.3vw, 25px); line-height: 1.32; color: #b4bbc6;
   white-space: pre-line; overflow-wrap: anywhere;

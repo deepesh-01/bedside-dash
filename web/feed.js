@@ -109,9 +109,28 @@
     }
     return Array.from(groups, ([app, list]) => ({app, items: list}));
   }
+  // Display-only cleanup of an untrusted app name. The raw name is still used for
+  // grouping and Clear; this only changes what is drawn. It strips characters that
+  // can reorder or break the surrounding text:
+  //   U+202A-U+202E  bidi embeddings and overrides
+  //   U+2066-U+2069  bidi isolates (a stray PDI would close our own isolate early)
+  //   U+200E U+200F U+061C  directional marks
+  //   U+2028 U+2029 U+0085  line and paragraph separators
+  //   U+0000-U+001F U+007F  C0 controls, including LF, CR and U+001C-U+001E
+  //   U+0080-U+009F  C1 controls
+  // Paragraph separators matter because a new bidi paragraph ends an FSI isolate,
+  // so the rest of the line would be laid out under the name's direction.
+  // Hebrew, Arabic and other letters are left alone.
+  const UNSAFE_NAME_CHARS = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g;
   function displayApp(app) {
-    const a = app.trim();
+    const a = String(app).replace(UNSAFE_NAME_CHARS, "").trim();
     return a || "Unknown app";
+  }
+  // An app name placed inside a longer line of text is also wrapped in FSI ... PDI,
+  // so a right-to-left name cannot pull the counts and words around it out of
+  // order. CSS isolates the single-field elements such as .feed-app.
+  function isoApp(app) {
+    return "\u2068" + displayApp(app) + "\u2069";
   }
 
   // ---------- Build ----------
@@ -154,7 +173,7 @@
     for (const it of shown) box.appendChild(buildItem(it, now));
     const extra = g.items.length - shown.length;
     if (extra > 0) {
-      box.appendChild(el("div", "feed-group-more", "+" + extra + " more from " + displayApp(g.app)));
+      box.appendChild(el("div", "feed-group-more", "+" + extra + " more from " + isoApp(g.app)));
     }
     return box;
   }
@@ -253,7 +272,7 @@
       const names = [];
       for (let i = k; i < n; i++) {
         hiddenCount += groups[i].items.length;
-        const name = displayApp(groups[i].app);
+        const name = isoApp(groups[i].app);
         if (!names.includes(name)) names.push(name);
       }
       setMoreText(hiddenCount, names);
@@ -263,7 +282,8 @@
   }
 
   // "+6 more from Mailbox, Calendar", or "... from Mailbox, Calendar and 3 others"
-  // when the names do not fit on one line. App names only ever go in via textContent.
+  // when the names do not fit on one line. App names only ever go in via textContent,
+  // and arrive already wrapped by isoApp.
   function moreText(count, names, shown) {
     let s = "+" + count + " more from " + names.slice(0, shown).join(", ");
     const rest = names.length - shown;

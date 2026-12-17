@@ -526,7 +526,7 @@ Contract every task builds against: the "Interface contract" section of
   header has the same problem. Wrap each name in U+2068 and U+2069 (FSI/PDI) in the more-line
   builder, and set `unicode-bidi: isolate` on `.feed-app` and on any other element showing an
   item field next to app-controlled text.
-  Owner: screen-builder. State: in-review. Depends on: T-012.
+  Owner: screen-builder. State: done. Depends on: T-012.
   Touches: `web/feed.js`, `web/style.css`.
   Done when: with the app name "\u202eMail" ahead of 12 hidden apps, the more line reads
   correctly with the right counts, and the header shows the group count unreversed.
@@ -570,6 +570,11 @@ Contract every task builds against: the "Interface contract" section of
   " \u2068 " each show "Unknown app" in the bottom line, the header and the group more line;
   Hebrew and Arabic names render naturally at both sizes. Screenshots:
   /private/tmp/claude-501/s/757133540835/scratchpad/t017b-*.png.
+  Re-review 2026-12-17 (privacy-reviewer): PASS (14 separator variants, remaining Cf characters,
+  surrogates, long RLO names and de-duplication: order and counts always correct). Accepted
+  limitation: a name made only of zero-width or Cf characters (U+200B and similar) shows blank
+  instead of "Unknown app". Android app labels can't realistically be that, and counts stay
+  correct.
 
 - **T-009** — End-to-end check. Simulate the phone with a curl to the LAN IP, confirm the
   item renders on the dashboard, then do a real-phone test with the user.
