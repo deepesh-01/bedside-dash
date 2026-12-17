@@ -157,12 +157,25 @@ Contract every task builds against: the "Interface contract" section of
   over-cap LAN connections are closed while loopback still answers, a slow LAN connection is
   cut at the deadline, and slots are released (fresh LAN connections are accepted after a
   flood). Keep it fast (shrink the cap and deadline through module constants in the test).
-  Owner: test-runner. State: todo. Depends on: T-002, T-003.
+  Owner: test-runner. State: in-review. Depends on: T-002, T-003.
   Touches: `tests/test_server.py`.
   Also: relax `assertEqual(snap["seq"], 800)` (test_server.py, about line 434) to assert that
   seq increased, because the contract only says seq goes up.
   Done when: the suite passes, and each new test fails against a copy of server.py with that
   limit removed.
+  Notes (test-runner, 2026-12-17): added class `LanLimitTests` (3 tests, about 3.9 s, skips
+  with no LAN IP). It patches `server.LAN_MAX_CONNS` to 3 and `server.LAN_DEADLINE` per test;
+  server.py reads both at call time, so the patch works. Tests:
+  `test_over_cap_lan_closed_while_loopback_answers`, `test_slow_lan_connection_cut_at_deadline`
+  (drips one byte every 0.25 s so only a wall-clock limit can end it),
+  `test_no_leaked_slots_after_flood`. The seq assertion is now
+  `assertGreaterEqual(snap["seq"] - seq0, 800)`. Full suite: 66 run, 66 passed. Mutation runs
+  in /private/tmp/claude-501/s/757133540835/scratchpad/t010mut/ against copies of server.py,
+  each caught: nocap (`full = False`) fails the over-cap test; nodeadline (timer never
+  started) fails the deadline test and the flood test; norelease (no `_lan_release()` in
+  `process_request_thread`) fails the leaked-slots test with `[None, None, None] != [200,
+  200, 200]`; loopcounted (loopback bypass removed) fails the over-cap test and others.
+  LAN_DRAIN and LOCAL_DRAIN are not covered by these tests.
 
 ## Milestone 2 — Dashboard
 
@@ -263,12 +276,32 @@ Contract every task builds against: the "Interface contract" section of
   so `cmd()` never calls `reflect()`. The power button keeps its page-load state and sends
   the wrong command next time. The same bug exists in `~/wiz/wiz_control.py`, which is frozen
   under ADR-002.
-  Owner: screen-builder. State: in-progress. Depends on: T-004.
+  Owner: screen-builder. State: in-review. Depends on: T-004.
   Touches: `web/bulb.js` only.
   Done when: power toggles reliably in both directions any number of times without a reload.
   Power off during a running scene turns the bulb off. The button, brightness, temp and scene
   select show the bulb's real state after every command and after changes made elsewhere (the
   WiZ app). Music sync behaviour is unchanged.
+  Notes (2026-12-17, screen-builder): `cmd()` now shows the sent `state` at once (optimistic),
+  then after every setPilot re-reads the bulb with getPilot and reflects it. On a failed
+  setPilot (empty reply, `error` reply, non-ok response or fetch error) it undoes the
+  optimistic power state, re-syncs, and shows "Bulb didn't answer." or "Bulb refused that." in
+  `#msg`; the next successful command clears it. Power decides from `bulbOn`, not the CSS class.
+  `reflect()` also sets the scene select (sceneId, or "—" when 0 or absent). Periodic getPilot
+  every 5 s while connected, skipped while music sync runs; one getPilot in flight at most (a
+  request during one queues a single re-run); a generation counter drops a getPilot reply that
+  was sent before a newer setPilot; dim/temp sliders held by the pointer are not overwritten.
+  Music loop untouched. Verified against the real bulb (192.168.0.119) through a scratch CDP
+  harness with a direct getPilot after each step: off/on x3, Fireplace then power (bulb really
+  off), on again, external off picked up by the periodic sync, dead-IP failure path reverts and
+  shows the message, held slider kept, sync paused while musicOn, max 1 getPilot in flight.
+  Bulb restored to its initial state (on, temp 3332, dimming 69, no scene). Observed: a bare
+  `state:true` after a scene brings the bulb back in white (sceneId 0), not in the scene.
+  Review 2026-12-17 (privacy-reviewer): FAIL. MAJOR: a failed setPilot reverts bulbOn, so a lost
+  reply to "off" during music lets colour packets wake the bulb (WiZ colour packets with no
+  state turn an off bulb on; reproduced 4 of 4 times). MINOR: the false "Bulb didn't answer."
+  message stays. MINOR: the gen counter does not cover getPilot sent while a setPilot is
+  pending. Sent back to screen-builder. The bulb-offline indicator was moved to T-014.
 
 - **T-012** — Feed polish from the T-005 review.
   (a) Build the re-render signature from `id:ts`, not the id alone, so a server restart that
@@ -278,11 +311,23 @@ Contract every task builds against: the "Interface contract" section of
   Mailbox, Calendar").
   (c) Send `upto: maxId` in clear and clear-by-app bodies. The server ignores it until T-013
   lands.
-  Owner: screen-builder. State: todo. Depends on: T-005.
+  Owner: screen-builder. State: in-review. Depends on: T-005.
   Touches: `web/feed.js`, `web/style.css` (feed rules).
   Done when: the restart-same-seq case re-renders; at 1920x1080 with 9 items across 4 apps,
   at least 3 apps are visible; at 1280x800 with 50 items across 8 apps, at least 2 apps are
   visible; noScroll holds and the counts stay exact.
+  Notes (2026-12-17, screen-builder): (a) the poll signature is now the JSON of
+  [id, ts, app, title, body] per item, and "seen" for the fresh glow is keyed by id:ts.
+  (b) fit() rewritten: all groups at 3 if they fit; otherwise every group drops to 1, as many
+  apps as fit are shown, and spare room is handed back evenly (all to 2, then to 3). Fit is
+  measured with getBoundingClientRect, since rounded offsets let a card overhang by under 1px.
+  "+N more from A, B, C and N others" names hidden apps via textContent, trying 3, 2, then 1
+  names to stay on one line; `.feed-more` is now nowrap with ellipsis. (c) clear and
+  clear-by-app send `upto: maxId`; the local maxId filter is unchanged.
+  Measured: 1920x1080 with 9 items/4 apps shows 3 apps; 1280x800 with 50 items/8 apps shows 2
+  apps at 2 items each. noScroll true and shown + per-group + "+N" equals the item count at
+  0, 1, 9 and 50 items at both sizes. The XSS probe, including hostile names in the "+N more"
+  line, renders as literal text.
 
 - **T-013** — Clear honours `upto`. `POST /api/notifications/clear` accepts an optional int
   `upto` and removes only items with `id <= upto` (in combination with `app` if given), so
@@ -292,6 +337,17 @@ Contract every task builds against: the "Interface contract" section of
   Touches: `server.py`.
   Done when: the contract behaviour is verified with curl, and test-runner adds a test (T-014
   or folded into the next test run).
+
+- **T-014** — Bulb offline indicator and re-discovery (from the T-011 review). After N
+  consecutive failed syncs (for example 3), dim the status dot and show a quiet "Bulb not
+  responding". Restart auto-scan, so the bulb is found again if it comes back or changes IP.
+  When it answers again, return to normal with no leftover message. Requirement 5: bulb
+  control must keep working.
+  Owner: screen-builder. State: todo. Depends on: T-011.
+  Touches: `web/bulb.js`.
+  Done when: pointing at a dead IP shows the quiet indicator within about 15 s; when the bulb
+  answers again, it clears and controls work without a reload; music sync stops driving
+  while the bulb is unreachable.
 
 ## Milestone 3 — Phone and launch
 
@@ -322,10 +378,47 @@ Contract every task builds against: the "Interface contract" section of
   the port, and opens Brave with `--app=http://127.0.0.1:8099`, `--kiosk` and
   `--user-data-dir=~/.config/bedside-dash/browser-profile`. When Brave exits, it stops the
   server only if it started it.
-  Owner: feed-server. State: in-progress. Depends on: T-002.
+  Owner: feed-server. State: done. Depends on: T-002.
   Touches: `run.sh`.
   Done when: running `./run.sh` from a cold start opens the dashboard full screen with no
   clicks, and quitting Brave leaves no stray server process.
+  Notes (feed-server, 2026-12-17): run.sh written, executable, bash 3.2 safe. Port from `PORT`
+  (default 8099); `--port` in the args is refused (rc 2) so the poll and the server can't
+  disagree; other args go to server.py. Reuse = curl 200 on `http://127.0.0.1:$PORT/`.
+  Otherwise server.py runs in the background with output on the terminal (no log file), polled
+  every 0.25 s for about 10 s; an early exit or a timeout prints an error and exits 1. Brave is
+  started in the background and waited on, so INT/TERM run the trap at once; the EXIT trap
+  stops Brave (TERM, KILL after 5 s) and the server only if run.sh started it. Brave's own
+  stderr goes to /dev/null. `BRAVE` env overrides the binary; when it is missing, the URL is
+  printed and the server is kept until Ctrl-C. `--autoplay-policy` left out: bulb.js creates
+  the AudioContext inside the music button's click, so it is not needed.
+  Verified on port 18731 with a temp HOME each run: cold start (own Brave pid, still alive
+  after 3 s with the user's Brave open, curl 200, rc 0 after Brave quit, nothing left), reuse
+  (no second server, my server still up afterwards), `nc -lk` on the port (Errno 48, rc 1 in
+  0 s), `--bind <LAN ip>` (timeout message, rc 1, server stopped), Brave missing (message,
+  rc 130 on Ctrl-C), SIGINT with caffeinate on (rc 130; server, Brave and its
+  `caffeinate -w` gone), TERM (rc 143). LAN IP gets 403 on `/` and 401 on `/api/notify`
+  without a token. Test caveat: with a temp HOME there is no login keychain, so Brave raised a
+  SecurityAgent keychain dialog and ignored SIGTERM. Later runs used a scratch wrapper that adds
+  `--use-mock-keychain`. With the real HOME the existing "Brave Safe Storage" item applies.
+  Plain `nc -l` is one-shot: run.sh's probe uses up its only connection, and the server then
+  binds the free port.
+  Verified 2026-12-17 by privacy-reviewer: pass (cold start, SIGINT, TERM, HUP and missing Brave
+  all clean; token never in a file or argv; bash 3.2 OK). Four minors moved to T-015.
+
+- **T-015** — run.sh hardening from the T-008 review.
+  (a) If Brave exits within about 2 s (a stale instance on the dedicated profile took the
+  URL), print a clear warning and keep the server running, or detect the profile's
+  SingletonLock before launching.
+  (b) The reuse check probes something specific to bedside-dash (200 on `/web/feed.js`), not
+  just `/`.
+  (c) Refuse abbreviated `--port` forms (`--p`, `--po`, `--por`, and their `=` forms).
+  (d) Ignore INT and TERM during cleanup (`trap '' INT TERM`), so a second Ctrl-C can't
+  orphan the server.
+  Owner: feed-server. State: todo. Depends on: T-008.
+  Touches: `run.sh`.
+  Done when: each case is reproduced before and fixed after, and the cold start and clean
+  exit still pass.
 
 - **T-009** — End-to-end check. Simulate the phone with a curl to the LAN IP, confirm the
   item renders on the dashboard, then do a real-phone test with the user.
