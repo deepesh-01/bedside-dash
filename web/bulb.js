@@ -22,16 +22,77 @@ scenesel.innerHTML = '<option value="">—</option>' +
 
 function setStatus(el, text, ok) { el.textContent = text; }
 
+// The bulb is the source of truth. A setPilot reply is only {success:true}, so once
+// the last pending setPilot settles we read the real state back with getPilot.
+// bulbOn (the music gate) only becomes true from a real getPilot reply. An off tap
+// clears it at once, and so does a power command whose outcome is unknown, because
+// music colour packets wake an off bulb.
+let gen = 0;            // bumps on every setPilot, so an older getPilot reply can't undo it
+let pending = 0;        // setPilots awaiting a reply; no getPilot is sent or believed meanwhile
+let want;               // power state the user last asked for
+let failed = "";        // message held back until the follow-up getPilot says it didn't work
+let failedPower = false;  // whether a power command was among the failures
+let unsure = false;     // a setPilot went out since the last getPilot we believed
+let queue = Promise.resolve();  // setPilots go out one at a time, in tap order
+
+async function post(params, method) {
+  try {
+    const r = await fetch("/api/cmd", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ip: bulb.ip, params, method})
+    });
+    if (r.ok) return (await r.json()) || {};
+  } catch (e) {}
+  return {};
+}
+
 async function cmd(params, method) {
   if (!bulb) return;
-  const r = await fetch("/api/cmd", {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({ip: bulb.ip, params, method: method || "setPilot"})
-  });
-  const j = await r.json();
-  if (j.result && j.result.state !== undefined) reflect(j.result);
+  if (method && method !== "setPilot") return post(params, method);
+  gen++; pending++; unsure = true;
+  if (params.state !== undefined) {
+    want = !!params.state;
+    if (want) paintPower(true); else showPower(false);  // instant; "on" waits for getPilot
+  }
+  const j = await (queue = queue.then(() => post(params, "setPilot")));
+  pending--;
+  if (j.result) setStatus($("msg"), "");
+  else {
+    if (params.state !== undefined) { bulbOn = false; failedPower = true; }  // unknown: off for music
+    failed = j.error ? "Bulb refused that." : "Bulb didn't answer.";
+  }
+  if (!pending) sync();   // the authoritative read, after the last setPilot settles
   return j;
+}
+
+// One getPilot at a time. A request made while one is in flight runs once after it.
+let syncing = false, syncAgain = false;
+async function sync(tries) {
+  tries = tries || 0;
+  if (!bulb || pending) return;   // the last setPilot to settle calls sync() itself
+  if (syncing) { syncAgain = true; return; }
+  syncing = true;
+  const g = gen;
+  const j = await post({}, "getPilot");
+  syncing = false;
+  if (g === gen && !pending) {    // no setPilot went out meanwhile, so the reply is current
+    if (j.result) {
+      reflect(j.result);
+      const wrong = failed && failedPower && !!j.result.state !== want;
+      setStatus($("msg"), wrong ? failed : "");
+      failed = ""; failedPower = false; unsure = false;
+    } else if (unsure && tries < 2) {    // the check went unanswered: ask again shortly
+      setTimeout(() => sync(tries + 1), 300);
+    } else if (unsure) {          // still unknown: show power as music treats it
+      if (failed || bulbOn !== shownOn) {
+        showPower(false);
+        setStatus($("msg"), failed || "Bulb didn't answer.");
+      }
+      failed = ""; failedPower = false; unsure = false;
+    }
+  }
+  if (syncAgain) { syncAgain = false; sync(); }
 }
 
 // Fire-and-forget: no await, no reply wait. Used by music sync.
@@ -55,14 +116,23 @@ const PRESETS = {
   party:   {state: true, sceneId: 4},
 };
 
+let shownOn = false;   // what the button shows; a tap asks for the opposite
+function paintPower(on) {
+  shownOn = !!on;
+  $("power").className = "power " + (on ? "on" : "off");
+  $("power").textContent = on ? "ON  (tap to turn off)" : "OFF  (tap to turn on)";
+}
+function showPower(on) {
+  bulbOn = !!on;   // the music loop reads this
+  paintPower(on);
+}
+
+let held = null;   // slider under the user's finger; syncs leave it alone
 function reflect(s) {
-  if (s.state !== undefined) {
-    bulbOn = !!s.state;
-    $("power").className = "power " + (s.state ? "on" : "off");
-    $("power").textContent = s.state ? "ON  (tap to turn off)" : "OFF  (tap to turn on)";
-  }
-  if (s.dimming) { $("dim").value = s.dimming; $("dimv").textContent = s.dimming + "%"; }
-  if (s.temp) { $("temp").value = s.temp; $("tempv").textContent = s.temp + "K"; }
+  if (s.state !== undefined) showPower(s.state);
+  if (s.dimming && held !== $("dim")) { $("dim").value = s.dimming; $("dimv").textContent = s.dimming + "%"; }
+  if (s.temp && held !== $("temp")) { $("temp").value = s.temp; $("tempv").textContent = s.temp + "K"; }
+  scenesel.value = s.sceneId ? String(s.sceneId) : "";
 }
 
 let scanning = false, autoTimer = null;
@@ -93,11 +163,16 @@ $("scan").onclick = () => runScan(false);
 runScan(true);
 autoTimer = setInterval(() => runScan(true), 4000);
 
-$("power").onclick = () => {
-  const on = $("power").classList.contains("off");  // currently off -> turn on
-  bulbOn = on;                                       // optimistic, so music respects it at once
-  cmd({state: on});
-};
+// Light periodic sync so changes from the WiZ app or wall switch show up.
+// Paused during music sync, which drives rgb and dimming constantly.
+setInterval(() => { if (bulb && !musicOn) sync(); }, 5000);
+
+["dim", "temp"].forEach(id => $(id).addEventListener("pointerdown", () => held = $(id)));
+["pointerup", "pointercancel"].forEach(t => window.addEventListener(t, () => held = null));
+
+// The button flips at once. An off tap stops music driving at once; an on tap lets
+// music drive only after getPilot confirms the bulb is on.
+$("power").onclick = () => cmd({state: !shownOn});
 $("dim").oninput = () => $("dimv").textContent = $("dim").value + "%";
 $("dim").onchange = () => cmd({state: true, dimming: +$("dim").value});
 $("temp").oninput = () => $("tempv").textContent = $("temp").value + "K";

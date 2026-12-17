@@ -279,7 +279,7 @@ Contract every task builds against: the "Interface contract" section of
   so `cmd()` never calls `reflect()`. The power button keeps its page-load state and sends
   the wrong command next time. The same bug exists in `~/wiz/wiz_control.py`, which is frozen
   under ADR-002.
-  Owner: screen-builder. State: in-progress. Depends on: T-004.
+  Owner: screen-builder. State: done. Depends on: T-004.
   Touches: `web/bulb.js` only.
   Done when: power toggles reliably in both directions any number of times without a reload.
   Power off during a running scene turns the bulb off. The button, brightness, temp and scene
@@ -305,6 +305,35 @@ Contract every task builds against: the "Interface contract" section of
   state turn an off bulb on; reproduced 4 of 4 times). MINOR: the false "Bulb didn't answer."
   message stays. MINOR: the gen counter does not cover getPilot sent while a setPilot is
   pending. Sent back to screen-builder. The bulb-offline indicator was moved to T-014.
+  Rework (2026-12-17, screen-builder): bulbOn (the music gate) now only becomes true from a
+  real getPilot reply (the follow-up, the periodic sync or discovery). An off tap clears it at
+  once; an on tap only paints the button (new paintPower/shownOn) and music waits for getPilot.
+  A setPilot with `state` and no or error reply sets bulbOn false and is never reverted to
+  true. No message or button revert on a failed setPilot: the message is held until the
+  follow-up getPilot. If that shows the wanted power state, it counts as success (no message,
+  no flicker); if it shows the wrong state, the real state is reflected and the message shown;
+  if the check is lost too, it is retried twice 300 ms apart, then power is shown OFF with the
+  message. #msg clears on any later successful setPilot or believed getPilot. A `pending`
+  count of setPilots in flight: sync() sends nothing while any is pending, the last one to
+  settle starts the follow-up, and a getPilot reply is believed only if no setPilot went out
+  since it was sent. setPilots from cmd() also go out one at a time in tap order (a promise
+  queue), because a quick off/on double tap during music once landed on the bulb in reverse.
+  Power toggles from shownOn. cmdFast, the music loop and stopMusic are unchanged (diffed
+  against HEAD). Verified on the real bulb (192.168.0.119) via the reviewer's harnesses on port
+  18911: (a) lost reply to off during music, bulb off at 0.6 s and 3 s, 4 of 4 runs, twice,
+  with 0 music packets sent after the tap; (b) lost reply when the command worked, 6 of 6
+  alternating taps with no message ever set (MutationObserver on #msg); (c) tap plus sync()
+  in the same tick, 34 off taps across 4 runs: bulbOn never went true while the bulb was
+  off; in 1 run the bulb itself stayed on after the off tap (most likely a lost request
+  packet) and the page showed that real state; (d) off/on/off/on, scene 5 then power gives
+  off, power on again, music double tap 5 of 5, all PASS. The few harness FAIL lines in these
+  runs were the harness's own direct getPilot getting no reply (null), with the page right.
+  Lost replies were far more common than 1 in 160 during testing (several per 20 direct
+  reads). Bulb restored to its starting getPilot state (on, sceneId 0, temp 3332, dimming
+  69). Seen: a bare `state:true` resumes the bulb's own schedule (schdPsetId 1, temp drifting).
+  Re-review 2026-12-17 (privacy-reviewer): PASS. Both user bugs fixed; lost reply during music never
+  wakes the bulb (4 of 4); about 70 real taps; bulb restored. Two minors (power retry, non-power
+  failure messages) moved into T-014.
 
 - **T-012** — Feed polish from the T-005 review.
   (a) Build the re-render signature from `id:ts`, not the id alone, so a server restart that
@@ -364,9 +393,18 @@ Contract every task builds against: the "Interface contract" section of
   control must keep working.
   Owner: screen-builder. State: todo. Depends on: T-011.
   Touches: `web/bulb.js`.
+  Also, from the T-011 re-review:
+  (a) Bounded power retry. When the follow-up getPilot shows a power state other than the one
+  requested and the tap is under about 3 s old, resend `{state: want}` once or twice and
+  check again; the message is the final fallback. This covers a lost request packet (the tap
+  did nothing) and a cmdFast in flight that lands after an off.
+  (b) Failure messages for non-power commands. Show a bulb `error` reply at once ("Bulb
+  refused that."), and judge success on the fields actually sent (scene, dimming, temp,
+  colour, speed), not only `state`.
   Done when: pointing at a dead IP shows the quiet indicator within about 15 s; when the bulb
   answers again, it clears and controls work without a reload; music sync stops driving
-  while the bulb is unreachable.
+  while the bulb is unreachable; a dropped off packet (simulated) is retried and the bulb
+  ends off; a failed scene or speed change shows a message.
 
 ## Milestone 3 — Phone and launch
 
@@ -505,6 +543,33 @@ Contract every task builds against: the "Interface contract" section of
   to the right of the name, noScroll holds, and Hebrew/Arabic names render naturally. Also
   checked a name "\u2069\u202eMail": same correct line. Screenshots:
   /private/tmp/claude-501/s/757133540835/scratchpad/t017-*.png.
+  Review 2026-12-17: fail. MAJOR: paragraph and line separators (U+2029, U+0085) and C0
+  separators (U+001C, U+001D, U+001E) end the FSI...PDI isolate in Brave, so with hidden apps
+  "Extra" and "Mail\u202e" the bottom line rendered as "+17 more from Filler0, Mail srehto 21
+  dna Extra ,". Fix asked for: one display-name sanitiser for every displayed app name
+  (bottom more line, group more line, .feed-app header) stripping U+202A-U+202E,
+  U+2066-U+2069, U+200E, U+200F, U+061C, U+2028, U+2029, U+0085, C0, U+007F and C1, then
+  trim, then FSI...PDI where inline. MINOR: a name made only of controls showed blank; fall
+  back to "Unknown app" after sanitising. Raw name stays for grouping and Clear.
+  Rework notes (2026-12-17, screen-builder): `feed.js` now has one display sanitiser,
+  `displayApp(app)`. It removes every character in `UNSAFE_NAME_CHARS` (U+0000-U+001F,
+  U+007F-U+009F, U+061C, U+200E, U+200F, U+2028-U+202E, U+2066-U+2069), trims, and falls back
+  to "Unknown app" when nothing is left. `isoApp(app)` wraps `displayApp(app)` in FSI...PDI.
+  The .feed-app header uses `displayApp`, and both more lines use `isoApp`. Grouping, pending
+  hides and Clear still use the raw `it.app` / `g.app`. `style.css` is unchanged. A node
+  check over every code point found 0 differences between the regex and the specified set.
+  Verified with the reviewer harness (rv017/run.sh, port 18741, temp HOME). Before the fix,
+  hidden apps ["Extra", "Mail" + X + U+202E] for X in U+2029, U+0085, U+001C, U+001D, U+001E
+  reproduced the reversal at both sizes, e.g. "+17 more from Filler0, Mail<2029>srehto 21 dna
+  Extra ," at 1280x800 and "+14 more from Mail<1e>srehto 11 dna Old11 ,Extra ," at 1920x1080.
+  After the fix, all 10 runs read "+17 more from Filler0, Mail, Extra and 12 others"
+  (1280x800) or "+14 more from Mail, Extra, Old11 and 11 others" (1920x1080), with countOk,
+  groupOk and noScroll true and 0 JS exceptions. Also passing: the original "\u202eMail"
+  (+16, correct visual order); a visible group "Chat\u2029\u202e 1" shows a header of
+  "Chat 1" with the count 5 to its right; the names "\u202e", "\u2069", "\u2066\u2069" and
+  " \u2068 " each show "Unknown app" in the bottom line, the header and the group more line;
+  Hebrew and Arabic names render naturally at both sizes. Screenshots:
+  /private/tmp/claude-501/s/757133540835/scratchpad/t017b-*.png.
 
 - **T-009** — End-to-end check. Simulate the phone with a curl to the LAN IP, confirm the
   item renders on the dashboard, then do a real-phone test with the user.
