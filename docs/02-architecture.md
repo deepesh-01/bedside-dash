@@ -58,8 +58,9 @@ because the server binds IPv4 only, and a missing Host header is refused too:
 - `POST /api/notifications/clear` takes `{}` to clear everything or `{"app": "..."}` to clear
   one app's group. An optional int `upto` limits the clear to items with `id <= upto`, so
   a notification that arrived after the page's last poll survives. The page always sends
-  it. It returns `{"ok": true}`. (`upto` is pending T-013; until then the server ignores
-  it.)
+  it. `upto` must be a non-negative int (a bool is
+  rejected), or else the server returns 400 `{"error": "bad upto"}`. A missing or null
+  `upto` means no limit. Every successful clear bumps `seq`. It returns `{"ok": true}`.
 
 LAN route. Any client may call it, and it needs the token:
 - `POST /api/notify`. The token goes in the header `X-Bedside-Token: <token>` or the query

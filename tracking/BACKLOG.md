@@ -279,7 +279,7 @@ Contract every task builds against: the "Interface contract" section of
   so `cmd()` never calls `reflect()`. The power button keeps its page-load state and sends
   the wrong command next time. The same bug exists in `~/wiz/wiz_control.py`, which is frozen
   under ADR-002.
-  Owner: screen-builder. State: in-review. Depends on: T-004.
+  Owner: screen-builder. State: in-progress. Depends on: T-004.
   Touches: `web/bulb.js` only.
   Done when: power toggles reliably in both directions any number of times without a reload.
   Power off during a running scene turns the bulb off. The button, brightness, temp and scene
@@ -336,10 +336,23 @@ Contract every task builds against: the "Interface contract" section of
   `upto` and removes only items with `id <= upto` (in combination with `app` if given), so
   a notification that arrives between the last poll and the clear is not lost. Without
   `upto`, behaviour is unchanged.
-  Owner: feed-server. State: todo. Depends on: nothing (the contract is already updated).
+  Owner: feed-server. State: done. Depends on: nothing (the contract is already updated).
   Touches: `server.py`.
   Done when: the contract behaviour is verified with curl, and test-runner adds a test (T-014
   or folded into the next test run).
+  Notes (2026-12-17, feed-server): `NotificationStore.clear(app=None, upto=None)` filters in
+  one pass under the existing lock: an item is removed when it matches `app` (if given) and
+  has `id <= upto` (if given). seq still bumps on every clear, even when nothing is removed.
+  `_clear` rejects `upto` that is not an int, is a bool, or is negative with 400
+  `{"error": "bad upto"}`; missing or null means no limit; 0 is accepted. Validation runs
+  before the store is touched, so a 400 does not bump seq. Verified with curl on port 18613
+  (temp HOME, BEDSIDE_TOKEN=testtoken, --no-caffeinate): 5 items over A/B, clear upto 3 left
+  ids 5 and 4; clear app A upto 7 removed A ids 6 and 5, kept A 8 and all B; clear {} emptied
+  the store; upto null bumped seq with nothing removed; true, -1, "5" and 1.5 each gave 400
+  bad upto; LAN-IP clear gave 403. Unit suite: Ran 66 tests, OK. Tests for upto are T-016.
+  Verified 2026-12-17 by privacy-reviewer: pass (42-case truth table, 0 mismatches; validation;
+  400 leaves seq unchanged; LAN 403; concurrent clear loses nothing above upto). The test
+  clause was moved to T-016.
 
 - **T-014** — Bulb offline indicator and re-discovery (from the T-011 review). After N
   consecutive failed syncs (for example 3), dim the status dot and show a quiet "Bulb not
@@ -418,7 +431,7 @@ Contract every task builds against: the "Interface contract" section of
   (c) Refuse abbreviated `--port` forms (`--p`, `--po`, `--por`, and their `=` forms).
   (d) Ignore INT and TERM during cleanup (`trap '' INT TERM`), so a second Ctrl-C can't
   orphan the server.
-  Owner: feed-server. State: todo. Depends on: T-008.
+  Owner: feed-server. State: in-progress. Depends on: T-008.
   Touches: `run.sh`.
   Done when: each case is reproduced before and fixed after, and the cold start and clean
   exit still pass.

@@ -253,13 +253,16 @@ class NotificationStore:
             self._items = [it for it in self._items if it["id"] != nid]
             self._seq += 1
 
-    def clear(self, app=None):
-        """Clear everything, or only one app's group."""
+    def clear(self, app=None, upto=None):
+        """Clear everything, or only one app's group.
+
+        upto limits the clear to ids <= upto, so an item that arrived after
+        the page's last poll is not wiped by a clear the user never saw it in.
+        """
         with self._lock:
-            if app is None:
-                self._items = []
-            else:
-                self._items = [it for it in self._items if it["app"] != app]
+            self._items = [it for it in self._items
+                           if not ((app is None or it["app"] == app) and
+                                   (upto is None or it["id"] <= upto))]
             self._seq += 1
 
     @property
@@ -456,10 +459,16 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {"ok": True})
 
     def _clear(self):
-        app = self._read_json().get("app")
+        req = self._read_json()
+        app = req.get("app")
         if app is not None and not isinstance(app, str):
             raise BadRequest(400, "bad app")
-        self.server.store.clear(app)
+        upto = req.get("upto")
+        # bool is an int subclass, so true would otherwise pass as 1.
+        if upto is not None and (not isinstance(upto, int) or
+                                 isinstance(upto, bool) or upto < 0):
+            raise BadRequest(400, "bad upto")
+        self.server.store.clear(app, upto)
         self._json(200, {"ok": True})
 
     def _cmd(self):
