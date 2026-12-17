@@ -56,7 +56,10 @@ because the server binds IPv4 only, and a missing Host header is refused too:
 - `POST /api/notifications/dismiss` takes `{"id": int}` and returns `{"ok": true}`. An
   unknown id is not an error.
 - `POST /api/notifications/clear` takes `{}` to clear everything or `{"app": "..."}` to clear
-  one app's group. It returns `{"ok": true}`.
+  one app's group. An optional int `upto` limits the clear to items with `id <= upto`, so
+  a notification that arrived after the page's last poll survives. The page always sends
+  it. It returns `{"ok": true}`. (`upto` is pending T-013; until then the server ignores
+  it.)
 
 LAN route. Any client may call it, and it needs the token:
 - `POST /api/notify`. The token goes in the header `X-Bedside-Token: <token>` or the query

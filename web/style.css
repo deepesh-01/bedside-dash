@@ -52,21 +52,115 @@ body {
 }
 .fsbtn:hover, .fsbtn:focus-visible { opacity: 1; color: var(--fg); border-color: var(--line); }
 
-/* ---- Feed region (filled by T-005) ---- */
+/* ---- Feed region (web/feed.js) ---- */
 .feed {
   min-height: 0; overflow: hidden; position: relative;
-  border-top: 1px solid var(--line); padding-top: var(--gap);
+  border-top: 1px solid var(--line); padding-top: calc(var(--gap) * .7);
   display: flex; flex-direction: column;
 }
-.feed-list { min-height: 0; overflow: hidden; }
+.feed-head {
+  flex: none; display: flex; align-items: center; gap: 12px;
+  min-height: 34px; margin-bottom: 14px;
+  color: var(--dim); font-size: clamp(13px, .95vw, 17px);
+}
+.feed-label { text-transform: uppercase; letter-spacing: .14em; font-weight: 500; }
+.feed-count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.feed-count:empty { display: none; }
+/* Dim dot shown only while polls are failing (server restart, network blip). */
+.feed-link { display: none; width: 7px; height: 7px; border-radius: 50%;
+             background: var(--dim); opacity: .7; }
+.feed.stale .feed-link { display: inline-block; }
+.feed-clear {
+  margin-left: auto; padding: .35em .7em; font-size: inherit;
+  background: transparent; border-color: transparent; color: var(--dim);
+}
+.feed-clear[hidden] { display: none; }
+.feed-clear:hover, .feed-clear:focus-visible { color: var(--fg); border-color: var(--line); }
+
+.feed-list {
+  flex: 1 1 0; min-height: 0; overflow: hidden; position: relative;
+  display: flex; flex-direction: column; gap: 14px;
+}
 .feed-list:empty { display: none; }
-.feed-more { color: var(--muted); font-size: 18px; margin-top: 12px; }
+.feed-more {
+  flex: none; color: var(--muted); margin-top: 12px;
+  font-size: clamp(16px, 1.2vw, 22px);
+}
+.feed-more[hidden] { display: none; }
 .feed-empty {
   flex: 1; display: grid; place-items: center;
   color: var(--dim); font-size: clamp(22px, 2vw, 34px); font-weight: 300;
   letter-spacing: .01em;
 }
 .feed-empty[hidden] { display: none; }
+
+.feed-group {
+  flex: none;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
+  padding: 10px clamp(14px, 1.2vw, 22px) 8px;
+}
+.feed-group-head {
+  display: flex; align-items: center; gap: 10px; min-width: 0;
+  font-size: clamp(14px, 1.05vw, 20px);
+}
+.feed-app {
+  min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  color: var(--accent); opacity: .85; font-weight: 600; letter-spacing: .02em;
+}
+.feed-n {
+  flex: none; color: var(--muted); font-variant-numeric: tabular-nums;
+  background: var(--raise); border-radius: 999px; padding: 0 .55em; font-size: .9em;
+}
+.feed-spacer { flex: 1; }
+.feed-clear-group {
+  flex: none; padding: .25em .6em; font-size: .9em;
+  background: transparent; border-color: transparent; color: var(--dim);
+}
+.feed-clear-group:hover, .feed-clear-group:focus-visible { color: var(--fg); border-color: var(--line); }
+
+.feed-item {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: start; column-gap: 12px;
+  margin: 0 -10px; padding: 8px 10px; border-radius: 10px;
+}
+.feed-item + .feed-item { border-top: 1px solid var(--line); border-top-left-radius: 0; border-top-right-radius: 0; }
+.feed-text { min-width: 0; }
+.feed-title {
+  font-size: clamp(20px, 1.75vw, 34px); line-height: 1.22; font-weight: 600; color: var(--fg);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.feed-body {
+  margin-top: 2px;
+  font-size: clamp(16px, 1.3vw, 25px); line-height: 1.32; color: #b4bbc6;
+  white-space: pre-line; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  line-clamp: 2; overflow: hidden;
+}
+.feed-time {
+  padding-top: .35em; color: var(--dim); white-space: nowrap;
+  font-size: clamp(14px, 1.05vw, 20px); font-variant-numeric: tabular-nums;
+}
+.feed-x {
+  width: 36px; height: 36px; padding: 0; margin-top: -2px;
+  display: grid; place-items: center;
+  font-size: 22px; line-height: 1;
+  background: transparent; border-color: transparent; color: var(--dim);
+}
+.feed-x:hover, .feed-x:focus-visible { color: var(--fg); border-color: var(--line); }
+.feed-group-more {
+  padding: 6px 0 4px; color: var(--muted); font-size: clamp(14px, 1.05vw, 19px);
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+
+/* A new item glows faintly once, then settles. Runs once; never loops. */
+.feed-item.fresh { animation: feed-fresh 4s ease-out both; }
+@keyframes feed-fresh {
+  from { background-color: rgba(255, 183, 77, .16); }
+  to   { background-color: rgba(255, 183, 77, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .feed-item.fresh { animation: none; }
+}
 
 /* ---- Side panel ---- */
 .side {

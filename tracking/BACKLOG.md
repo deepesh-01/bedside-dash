@@ -203,7 +203,7 @@ Contract every task builds against: the "Interface contract" section of
   relative time. Add dismiss per item, clear per group, and clear-all. Use `textContent`
   only. Older groups that don't fit are hidden behind a "+N more" line, with no scrolling.
   Show a calm empty state.
-  Owner: screen-builder. State: in-review. Depends on: T-002, T-004.
+  Owner: screen-builder. State: done. Depends on: T-002, T-004.
   Touches: `web/feed.js`, `web/index.html` (feed region only), `web/style.css` (feed rules).
   Notes (screen-builder, 2026-12-17): web/feed.js is new (one IIFE, no globals). It polls
   GET /api/notifications with a setTimeout chain: the next poll is scheduled 1.5 s after the
@@ -253,6 +253,9 @@ Contract every task builds against: the "Interface contract" section of
   Done when: posting test notifications with curl makes them appear within 2 seconds and
   group correctly, dismiss and clear work, an HTML payload like `<img src=x onerror=alert(1)>`
   renders as literal text, and the page still does not scroll with 50 items.
+  Verified 2026-12-17 by privacy-reviewer: pass (no sinks, fit counts exact at 0, 1, 7, 9 and 50
+  items, survives server restarts, no dismiss races, latency 1.53 s). Three minors were moved to
+  T-012 and T-013.
 
 - **T-011** — Fix bulb power state going stale (user-reported 2026-12-17). Turning the bulb
   off means it can't be turned on again until a reload, and pressing power while a scene runs
@@ -260,12 +263,35 @@ Contract every task builds against: the "Interface contract" section of
   so `cmd()` never calls `reflect()`. The power button keeps its page-load state and sends
   the wrong command next time. The same bug exists in `~/wiz/wiz_control.py`, which is frozen
   under ADR-002.
-  Owner: screen-builder. State: todo. Depends on: T-004.
+  Owner: screen-builder. State: in-progress. Depends on: T-004.
   Touches: `web/bulb.js` only.
   Done when: power toggles reliably in both directions any number of times without a reload.
   Power off during a running scene turns the bulb off. The button, brightness, temp and scene
   select show the bulb's real state after every command and after changes made elsewhere (the
   WiZ app). Music sync behaviour is unchanged.
+
+- **T-012** — Feed polish from the T-005 review.
+  (a) Build the re-render signature from `id:ts`, not the id alone, so a server restart that
+  lands on the same seq and ids still re-renders.
+  (b) Fit: when later groups are waiting, cap earlier groups at 1 or 2 items so more apps
+  are visible. Make the "+N more" line name the hidden apps (for example "+6 more from
+  Mailbox, Calendar").
+  (c) Send `upto: maxId` in clear and clear-by-app bodies. The server ignores it until T-013
+  lands.
+  Owner: screen-builder. State: todo. Depends on: T-005.
+  Touches: `web/feed.js`, `web/style.css` (feed rules).
+  Done when: the restart-same-seq case re-renders; at 1920x1080 with 9 items across 4 apps,
+  at least 3 apps are visible; at 1280x800 with 50 items across 8 apps, at least 2 apps are
+  visible; noScroll holds and the counts stay exact.
+
+- **T-013** — Clear honours `upto`. `POST /api/notifications/clear` accepts an optional int
+  `upto` and removes only items with `id <= upto` (in combination with `app` if given), so
+  a notification that arrives between the last poll and the clear is not lost. Without
+  `upto`, behaviour is unchanged.
+  Owner: feed-server. State: todo. Depends on: nothing (the contract is already updated).
+  Touches: `server.py`.
+  Done when: the contract behaviour is verified with curl, and test-runner adds a test (T-014
+  or folded into the next test run).
 
 ## Milestone 3 — Phone and launch
 
@@ -296,7 +322,7 @@ Contract every task builds against: the "Interface contract" section of
   the port, and opens Brave with `--app=http://127.0.0.1:8099`, `--kiosk` and
   `--user-data-dir=~/.config/bedside-dash/browser-profile`. When Brave exits, it stops the
   server only if it started it.
-  Owner: feed-server. State: todo. Depends on: T-002.
+  Owner: feed-server. State: in-progress. Depends on: T-002.
   Touches: `run.sh`.
   Done when: running `./run.sh` from a cold start opens the dashboard full screen with no
   clicks, and quitting Brave leaves no stray server process.

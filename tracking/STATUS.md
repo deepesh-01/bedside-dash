@@ -20,11 +20,12 @@ Never commit tokens, real notification samples, LAN IPs or WiFi names.
 
 ## In flight
 
-- Done and committed: T-001 (964991e), T-004 (dd7ccd7), T-006.
-- T-002 backend: built; privacy-reviewer review running. server.py is uncommitted until it
-  passes.
-- T-005 feed UI (screen-builder) and T-003 tests (test-runner): running in parallel.
-- T-007 phone guide: drafted in docs/05-phone-setup.md.
+- Done and committed: T-001, T-002, T-003, T-004, T-006 (latest commit 3c8dcd3).
+- T-005 feed UI: built; privacy-reviewer review running.
+- T-011 bulb power-state fix (user-reported; screen-builder): running. It toggles the real
+  bulb during testing.
+- T-008 run.sh (feed-server) and T-010 LAN-limit regression tests (test-runner): running.
+- T-007 phone guide: drafted.
 
 ## Blocked
 
@@ -32,8 +33,8 @@ Nothing.
 
 ## Next action
 
-Review T-002, T-003 and T-005. Then T-008 (run.sh), then T-009 (real-phone test with the
-user).
+Review T-005, T-011, T-008 and T-010, and commit each as it passes. Then T-009, the
+real-phone test with the user.
 
 ## Open questions for the user
 

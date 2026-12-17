@@ -21,8 +21,14 @@
       </button>
     </header>
 
-    <!-- Feed region. T-005 renders into #feed-list via web/feed.js. -->
+    <!-- Feed region. web/feed.js renders into #feed-list (textContent only). -->
     <section id="feed" class="feed" aria-label="Notifications" aria-live="polite">
+      <div class="feed-head">
+        <span class="feed-label">Notifications</span>
+        <span id="feed-count" class="feed-count"></span>
+        <span class="feed-link" title="Reconnecting" aria-hidden="true"></span>
+        <button id="feed-clear" class="feed-clear" type="button" aria-label="Clear all notifications" title="Clear all notifications" hidden>Clear all</button>
+      </div>
       <div id="feed-list" class="feed-list"></div>
       <div id="feed-more" class="feed-more" hidden></div>
       <div id="feed-empty" class="feed-empty">No notifications</div>
@@ -94,6 +100,6 @@
 
 <script src="/web/bulb.js"></script>
 <script src="/web/shell.js"></script>
-<!-- <script src="/web/feed.js"></script>  added by T-005 -->
+<script src="/web/feed.js"></script>
 </body>
 </html>
