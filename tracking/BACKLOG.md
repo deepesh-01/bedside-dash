@@ -391,7 +391,7 @@ Contract every task builds against: the "Interface contract" section of
   responding". Restart auto-scan, so the bulb is found again if it comes back or changes IP.
   When it answers again, return to normal with no leftover message. Requirement 5: bulb
   control must keep working.
-  Owner: screen-builder. State: todo. Depends on: T-011.
+  Owner: screen-builder. State: in-review. Depends on: T-011.
   Touches: `web/bulb.js`.
   Also, from the T-011 re-review:
   (a) Bounded power retry. When the follow-up getPilot shows a power state other than the one
@@ -405,6 +405,67 @@ Contract every task builds against: the "Interface contract" section of
   answers again, it clears and controls work without a reload; music sync stops driving
   while the bulb is unreachable; a dropped off packet (simulated) is retried and the bulb
   ends off; a failed scene or speed change shows a message.
+  Notes (2026-12-17, screen-builder): web/bulb.js only. Offline: a "failed sync" is a
+  getPilot plus one retry 300 ms later (two more when unsure) with no reply at all; any bulb
+  reply, including an error or a setPilot answer, resets the count. After a failed sync the
+  next check runs 0.5 s later. During music the periodic sync stays paused and a probe
+  (getPilot, not reflected) checks liveness instead. At 3 failed syncs: dot loses `ok` (it
+  falls back to the existing off colour, which is red), #who reads "Bulb not responding",
+  #msg is cleared, power is shown OFF with bulbOn false, and recover() runs rounds 2 s apart:
+  getPilot to the last IP, then /api/discover (same mac preferred, else the first bulb).
+  On any answer: dot and #who restored, #msg cleared, and a real getPilot decides power.
+  Controls stay enabled throughout. (a) When a believed getPilot shows the wrong power
+  within 3 s of the tap, {state: want} is resent up to twice without repainting the button;
+  the message ("Bulb didn't answer." or "Bulb didn't change.") is the last resort. `want`
+  is now cleared once judged, so a later wall-switch change never produces a message.
+  (b) A setPilot `error` reply shows "Bulb refused that." at once. A no-reply command is
+  judged on the fields sent (sceneId, temp, r/g/b, dimming; speed only while the bulb
+  reports one; nothing but power while off or while music runs). Failure messages stay up
+  at least 4 s before a routine sync may clear them. cmdFast, startMusic's loop and
+  stopMusic are textually unchanged (diffed against HEAD). Verified on the real bulb
+  (192.168.0.119), port 18947, harnesses in scratchpad t014/: dead IP indicator at 12.9 s
+  and 10.9 s (no music) and 7.8 s and 6.1 s (music); 0 music packets in 5 s while offline,
+  15 per 2 s after recovery; recovery at the same IP (discovery stubbed) and through
+  discovery both cleared the indicator with an empty #msg, and two taps afterwards matched
+  the bulb. Dropped OFF request 8 of 8 and dropped ON 4 of 4 retried and ended right with
+  no message; colour packet injected after an OFF during music 6 of 6 ended off. Dropped
+  scene, speed and temp requests showed "Bulb didn't answer."; applied-but-reply-lost scene
+  and speed showed nothing; refused speed 5 showed "Bulb refused that." at 0.2 s.
+  Regressions: rv011/harness.py 18 PASS, 0 FAIL; t011b/harness4.py C 24 taps with 0 bad,
+  D now retries (bulb on, no message). 0 JS exceptions in every run. noScroll true at
+  1280x800. Bulb restored to on, sceneId 0, temp 3332, dimming 69.
+  Review 2026-12-17 (privacy-reviewer): FAIL. Blocker: a bulb that goes silent with 1.5 s
+  timeouts (wall switch off, ARP still valid) never showed "Bulb not responding": the 300 ms
+  retry landed while a syncAgain getPilot was in flight, the next chain restarted at tries 0,
+  and misses stayed at 1 (127.0.0.1 and 192.168.0.1, 0 of 4 runs offline in 45 s). Minor:
+  offline dot is red like "no bulb yet"; it should be a dim grey. Observation: 1 of 5
+  music double-tap runs showed ON at 3 s with bulbOn false and no message. Back to
+  screen-builder.
+  Rework (2026-12-17, screen-builder): web/bulb.js and one rule in web/style.css. Offline is
+  now counted per getPilot in post(): every unanswered getPilot adds one to `misses`,
+  whichever check sent it (sync, its retries, a syncAgain run, probe); any bulb reply to any
+  command resets it; at 6 the page goes offline. sync() and probe() only schedule the next
+  check 0.5 s after a silent chain (soon()). recover() is unchanged apart from relying on
+  post() for heard(). Offline dot gets `.dot.lost` (var(--dim) grey), removed on recovery.
+  Observation 3: no persistent cause found. A lost follow-up getPilot reply leaves the
+  button ON with bulbOn false for one getPilot timeout (1.5 s) plus the 300 ms retry, so a
+  3 s check can land inside that window. The retry then judges it, and if every retry is
+  lost the unsure branch shows OFF with a message, so it cannot stay silently. Simulated
+  with a dropped follow-up reply after a music double tap: 4 of 4 judged ON by 3 s, no
+  message. Verified on the real bulb, port 18973, scratchpad t014r/: silent 127.0.0.1 and
+  192.168.0.1 without music offline at 10.8, 12.0, 12.2 and 12.2 s (4 of 4), recovered
+  after 1.8 s each; with music offline at 9.4 s (127.0.0.1) and 11.9 s (192.168.0.1), 0
+  music packets in 5 s offline, recovered through discovery after 5.6 s and 24.3 s (the
+  server's /api/discover returned [] in 3 of 6 direct calls, so rounds come back empty),
+  15 packets per 2 s after recovery; .250 offline at 8.1, 10.9 and 12.7 s. h_dt 10 of 10
+  PASS at 3 s and 7 s. t014/h_retry.py C1 4/4, C2 2/2, C3 3/3 PASS; D: dropped scene,
+  speed and temp show "Bulb didn't answer.", refused speed shows "Bulb refused that." at
+  0.2 s, and the applied-but-reply-lost scene and speed set no new message (the text seen
+  there is the previous step's message held by the 4 s keepMsg). rv011/harness.py 18 PASS,
+  0 FAIL; harness2.py 4 of 4 bulb off at 0.6 s and 3 s with 0 music packets. cmdFast,
+  startMusic and stopMusic byte-identical to HEAD. 0 JS exceptions everywhere; noScroll
+  true at 1280x800 and 1920x1080 while offline. Screenshot t014r/offline_state.png shows
+  the grey dot. Bulb restored to on, sceneId 0, temp 3332, dimming 69.
 
 ## Milestone 3 — Phone and launch
 
@@ -430,6 +491,9 @@ Contract every task builds against: the "Interface contract" section of
 - **T-007** — Phone setup guide `docs/05-phone-setup.md`, written from the T-006 findings:
   install the app, set the URL and token, run a test POST, and fix the firewall prompt.
   Owner: orchestrator. State: todo. Depends on: T-006, T-002.
+  Notes (2026-12-17): drafted in docs/05-phone-setup.md, covering the main macro, the heartbeat
+  macro (2b), leaving and coming back, and the DHCP reservation. Finalise during T-009 once
+  MacroDroid cleartext HTTP is confirmed on the real phone.
 
 - **T-008** — `run.sh` launcher. It starts server.py (or reuses a running one), waits for
   the port, and opens Brave with `--app=http://127.0.0.1:8099`, `--kiosk` and
@@ -575,6 +639,70 @@ Contract every task builds against: the "Interface contract" section of
   limitation: a name made only of zero-width or Cf characters (U+200B and similar) shows blank
   instead of "Unknown app". Android app labels can't realistically be that, and counts stay
   correct.
+
+- **T-018** — Server side of "phone last seen" (requested by the user 2026-12-17). Track
+  `phone_seen` (the time of the last valid-token POST /api/notify, including duplicates,
+  ignored empties and pings) and return it in GET /api/notifications without bumping `seq`.
+  Accept `{"ping": true}` as a heartbeat that stores nothing and replies
+  `{"ok": true, "ping": true}`. Contract: [[02-architecture]].
+  Owner: feed-server. State: in-review. Depends on: nothing.
+  Touches: `server.py`.
+  Done when: curl shows phone_seen null at start, set after a ping, set after a notify; a
+  ping stores no item and doesn't bump seq; a bad token doesn't update it; LAN rules are
+  unchanged; the existing suite still passes.
+  Notes (feed-server, 2026-12-17): NotificationStore gains `_phone_seen`, `touch()` (sets it
+  from `clock()` under the store lock, leaves seq alone) and a `phone_seen` property.
+  `store.list()` keeps its {seq, items} shape; the new `_feed` handler adds `phone_seen` to the
+  HTTP reply. `_notify` calls `touch()` right after the token check and `_read_json`, so 401,
+  400 and 413 never update it, then answers `{"ok": true, "ping": true}` when
+  `req.get("ping") is True`. Curl on port 18457 (temp HOME, BEDSIDE_TOKEN=testtoken, LAN IP):
+  null at start; LAN ping set it with seq 0 and no items; notify, duplicate and empty each
+  moved it; bad token, bad JSON, `[1]` and a 20000-byte body left it unchanged;
+  `{"ping":"true","app":"B","title":"t2"}` stored id 2; `{"ping":"true"}` and `{"ping":1}`
+  replied ignored; `{"ping":true,"title":...}` stored nothing; LAN GET 403. Unit suite: Ran 82,
+  FAILED (failures=1): `FeedRouteTests.test_empty_feed_shape` asserts the HTTP reply keys are
+  exactly {seq, items}, which the updated contract now contradicts. tests/ is outside my scope;
+  that assertion needs `phone_seen` added (fits T-020).
+  Review 2026-12-17 (privacy-reviewer): PASS, no findings. NOT YET COMMITTED: it waits for T-020,
+  because tests/test_server.py:672 (test_empty_feed_shape) asserts the old key set and fails
+  until T-020 updates it. Commit server.py and tests together.
+
+- **T-019** — Dashboard "phone last seen" line. A dim, quiet line in the feed header, for
+  example "phone · 4m ago", and "phone not seen yet" when null. Past 45 minutes, show it
+  slightly stronger but still calm (no red, no animation): with a 15-minute heartbeat, a gap
+  that long means the phone is away, off WiFi, or posting to a stale IP. Refresh the
+  relative time without refetching.
+  Owner: screen-builder. State: todo. Depends on: T-018, T-014 committed (both touch
+  style.css).
+  Touches: `web/feed.js`, `web/index.html` (feed header), `web/style.css`.
+  Done when: the line shows the right relative time from phone_seen, the null state reads
+  correctly, the stale state appears past 45 minutes (simulated), and noScroll and existing
+  feed behaviour are unchanged.
+
+- **T-020** — Tests for ping and phone_seen.
+  Owner: test-runner. State: in-review. Depends on: T-018.
+  Touches: `tests/test_server.py`.
+  Done when: tests cover the null initial value, updates on notify, duplicate, ignored and
+  ping, no update on a bad token or a LAN 403, seq unchanged by ping, and no item stored by
+  ping. Each fails against a mutant.
+  Notes (test-runner, 2026-12-17): `FeedRouteTests.test_empty_feed_shape` now expects keys
+  {seq, items, phone_seen} and phone_seen None (contract change from T-018). New classes
+  `PhoneSeenTests` (17 tests, store swapped for one on a FakeClock) and `PhoneSeenLanTests`
+  (3 tests, skip without a LAN IP). They cover: null at start; exact clock value on a stored
+  notify, duplicate, ignored empty, header ping and query-token ping, rising across all four;
+  wall-clock float on the default store; no change on missing, wrong, empty or bad query
+  token, bad JSON, a JSON array, 413 and 413 with a bad token, from null and from a set value;
+  no change from loopback GET, dismiss or clear; ping replies exactly {"ok": true, "ping":
+  true}, stores nothing, keeps seq (also with items present), ignores app/title/body and
+  leaves no dedupe key; "true", 1, 1.0, "yes", false, null, [true] and {"v": true} are
+  normal bodies; LAN ping works, LAN ping with no or bad token is 401 and leaves it alone,
+  LAN GET 403 leaves it alone. Full suite: Ran 102, OK (LAN tests ran, not skipped).
+  Mutants (copies under /private/tmp/claude-501/s/757133540835/scratchpad/t020mut/, built by
+  make.py there; real server.py untouched), failures out of 102: a_no_touch 25,
+  b1_ping_bumps_seq 4, b2_ping_stores_item 5, b3_no_ping_branch 8, c1_truthy_ping 9,
+  c2_eq_true_ping (`== True`, which 1 and 1.0 satisfy) 4, d_touch_before_token 23,
+  e_touch_before_read_json 10, f_touch_on_every_request 49. Every one of the 20 new tests
+  fails against at least one mutant.
 
 - **T-009** — End-to-end check. Simulate the phone with a curl to the LAN IP, confirm the
   item renders on the dashboard, then do a real-phone test with the user.

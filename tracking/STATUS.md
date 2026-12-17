@@ -4,7 +4,7 @@ Read this first, every session. Update it after each meaningful step, not at end
 
 ---
 
-Phase: **BUILD**, Milestone 1.
+Phase: **BUILD**, milestones 1 and 2 done; milestone 3 (phone) pending.
 Last updated: 2026-12-17
 
 ## Where things stand
@@ -20,21 +20,24 @@ Never commit tokens, real notification samples, LAN IPs or WiFi names.
 
 ## In flight
 
-- Done and committed: T-001, T-002, T-003, T-004, T-006 (latest commit 3c8dcd3).
-- T-005 feed UI: built; privacy-reviewer review running.
-- T-011 bulb power-state fix (user-reported; screen-builder): running. It toggles the real
-  bulb during testing.
-- T-008 run.sh (feed-server) and T-010 LAN-limit regression tests (test-runner): running.
+- Done, reviewed and pushed: T-000 to T-006, T-008, T-010 to T-013, T-015 to T-017 (latest
+  6db0e9c). Suite: 82 tests at the last commit.
+- T-014 bulb offline indicator: reworked; the re-review was running at session end.
+  Uncommitted web/bulb.js and web/style.css.
+- T-018 phone_seen and ping: review PASS, uncommitted server.py, waiting for T-020.
+- T-020 tests for ping and phone_seen: running at session end (also fixes
+  tests/test_server.py:672).
+- T-019 dashboard "phone last seen" line: todo, after T-014 is committed.
 - T-007 phone guide: drafted.
 
 ## Blocked
 
-Nothing.
+T-009 (real phone) needs the user: MacroDroid with both macros, a DHCP reservation, and the
+firewall prompt allowed.
 
 ## Next action
 
-Review T-005, T-011, T-008 and T-010, and commit each as it passes. Then T-009, the
-real-phone test with the user.
+Read session-logs/HANDOFF_2026-12-17.md, then close out T-014, T-018 and T-020.
 
 ## Open questions for the user
 

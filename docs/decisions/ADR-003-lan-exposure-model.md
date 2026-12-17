@@ -46,3 +46,6 @@ LAN.
 - The macOS firewall will prompt for python3 incoming connections the first time, and it
   must be allowed.
 - The dashboard has to be opened at `127.0.0.1` or `localhost`, not at the LAN IP.
+- 2026-12-17: remote ingest through a Cloudflare Tunnel was considered and rejected for v1,
+  because Cloudflare would see notification content. Tailscale is the preferred route if
+  remote access is ever needed. See "Deliberately deferred" in [[02-architecture]].

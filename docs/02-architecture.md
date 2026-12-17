@@ -50,7 +50,11 @@ because the server binds IPv4 only, and a missing Host header is refused too:
   served, with no subdirectories and no `..`. Anything else returns 404.
 - `GET /api/discover` returns a list of bulbs. The shape is unchanged from wiz_control.py.
 - `POST /api/cmd` takes `{ip, params, method?, fast?}` and returns the bulb reply. Unchanged.
-- `GET /api/notifications` returns `{"seq": int, "items": [ {id, app, title, body, ts} ]}`.
+- `GET /api/notifications` returns `{"seq": int, "items": [ {id, app, title, body, ts} ],
+  "phone_seen": float or null}`. `phone_seen` is the epoch time of the last valid-token
+  POST /api/notify (a notification, a duplicate, an ignored empty item or a ping), or null
+  if none has arrived since the server started. It is kept in memory only, and changing it
+  does not bump `seq`.
   Items are newest first, 50 at most. `ts` is epoch seconds as a float. `seq` goes up on
   every add, dismiss or clear, so the page re-renders only when `seq` changes.
 - `POST /api/notifications/dismiss` takes `{"id": int}` and returns `{"ok": true}`. An
@@ -69,7 +73,9 @@ LAN route. Any client may call it, and it needs the token:
   are ignored. Values are truncated to 64, 200 and 1000 characters. A request larger than
   16 KiB returns 413. Bad JSON returns 400 and a bad or missing token returns 401. If the
   same (app, title, body) arrives again within 10 seconds, it is not stored again: the
-  reply is `{"ok": true, "duplicate": true}`. If title and body are both empty after stripping whitespace (Android 16 posts empty
+  reply is `{"ok": true, "duplicate": true}`. A body of `{"ping": true}` (a heartbeat, where
+  only a JSON boolean true counts) stores nothing, updates `phone_seen`, and replies
+  `{"ok": true, "ping": true}`. If title and body are both empty after stripping whitespace (Android 16 posts empty
   group summaries), it is not stored and the reply is `{"ok": true, "ignored": true}`.
   Otherwise the reply is `{"ok": true, "id": n}`.
 - Any other method or route returns 404 to non-loopback clients.
@@ -152,8 +158,6 @@ only to the Mac's LAN IP.
 - Native Mac shell (a WKWebView wrapper). Decide this when we need a menu bar app, lock
   screen display, or starting before login.
 - Starting at boot (LaunchAgent). Decide this after v1 has worked end-to-end for a few days.
-- A "phone last seen" indicator. Decide this if a silent feed turns out to be confusing in
-  real use.
 - Server push (SSE) instead of polling. Decide this only if 1.5-second polling is too slow
   or too busy.
 - Exclusive port binding. On macOS, server.py's 0.0.0.0 bind can succeed even when another
@@ -162,4 +166,13 @@ only to the Mac's LAN IP.
   `/web/feed.js` probe fails and it exits), but `python3 server.py` run directly does not.
   Decide this if it ever bites; the fix would be to refuse to start when 127.0.0.1:<port>
   already answers.
+- Remote access, meaning ingest when the phone is off the home WiFi. On 2026-12-17 the user
+  chose to stay home-WiFi only for v1. A Cloudflare Tunnel was considered and rejected
+  because Cloudflare terminates TLS at its edge, so notification text (including OTPs)
+  would pass through its servers. That breaks requirement 5 ("must not reach any external
+  service"), and a misconfigured tunnel could expose the loopback-only routes. If remote
+  access is ever needed, the preferred route is Tailscale (end-to-end WireGuard between the
+  phone and the Mac, optionally with `tailscale serve` for HTTPS). A tunnel of any kind must
+  route only `/api/notify`. Decide this when the user actually misses notifications while
+  away.
 - TLS or stronger ingest auth. Decide this if the Mac ever leaves the trusted home LAN.

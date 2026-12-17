@@ -12,7 +12,7 @@ a cloud service: MacroDroid posts directly to the Mac's LAN address. Background:
 ## What you need
 
 - The phone and the Mac on the same home WiFi.
-- MacroDroid from the Play Store. The free tier is enough, since this uses 1 of its 5 macros.
+- MacroDroid from the Play Store. The free tier is enough, since this uses 2 of its 5 macros.
 - Two values from the Mac, printed by `server.py` when it starts:
   - the line `phone ingest URL:       http://<mac-lan-ip>:8099/api/notify`
   - the token, on the line `new ingest token (saved to ...)`. It is printed only the first
@@ -64,6 +64,27 @@ message containing `"` would break it and the server would reply 400.
 If dictionaries are awkward in your MacroDroid version, add a JSON Output action (`n` into a
 string variable `nJson`) and use `{lv=nJson}` as the body. It produces the same result.
 
+## 2b. Heartbeat macro (powers "phone last seen")
+
+The dashboard shows when it last heard from the phone. Notifications alone are too irregular
+for that, since a quiet night would look like a fault. So a second macro sends a small ping.
+Pings never appear as notifications.
+
+Add a second macro:
+- **Triggers:**
+  - Date/Time > Regular Interval, every 15 minutes.
+  - Connectivity > WiFi State Change > Connected to Network, choosing your home network. This
+    pings as soon as you get home.
+- **Constraint:** WiFi State > Connected to Network (home network).
+- **Action:** HTTP Request, POST, the same URL and `X-Bedside-Token` header as above. Content
+  type is `application/json` and the body is literally `{"ping": true}`.
+
+Name it "Bedside heartbeat". This uses 2 of the 5 free macros.
+
+On the dashboard, the feed header shows "phone · 4m ago". After about 45 minutes without
+contact it gets slightly brighter. Typical causes: you're out, the phone is off WiFi, battery
+saving stopped MacroDroid, or the Mac's address changed (see the DHCP reservation note below).
+
 ## 3. Grant access and stop Android killing it
 
 - Give MacroDroid **Notification access** when it asks (Settings > Notifications > Device &
@@ -87,6 +108,21 @@ string variable `nJson`) and use `{lv=nJson}` as the body. It produces the same 
      different network.
 2. Send yourself a real message, ideally one with a `"` in it and a line break, and confirm it
    shows correctly.
+
+## Leaving home and coming back
+
+- When the phone leaves the home WiFi, the "Connected to Network" constraint stops the macro
+  from firing. Nothing is sent over mobile data, and nothing is queued. Notifications that
+  arrive while you're out stay on the phone only.
+- When the phone rejoins the home WiFi, forwarding resumes by itself. Only new notifications
+  appear on the screen; the ones from while you were away are not replayed.
+- The Mac must keep the same LAN address, because the macro posts to a fixed IP. If the
+  laptop leaves and rejoins, or the router restarts, the address may change. The phone then
+  posts to the old address and the feed goes quiet with no error. Prevent this with a DHCP
+  reservation for the Mac in the router. `server.py` prints the current ingest URL at
+  startup, so you can compare it with the macro's URL.
+- Closing the laptop lid sleeps the Mac even while caffeinate is running, so the server
+  pauses. It resumes when the lid opens, and the bulb is found again automatically.
 
 ## What to expect
 
