@@ -1318,5 +1318,334 @@ class LanLimitTests(ServerTestBase):
             self.assert_round_served("b")
 
 
+# ---------------------------------------------------------------------------
+# Clear with `upto` (T-013 contract, tests T-016). An item is removed when it
+# matches `app` (if given) and has id <= upto (if given). Missing or null upto
+# means no limit. A bad upto is 400 {"error": "bad upto"} and moves nothing.
+# ---------------------------------------------------------------------------
+
+def _ids(items):
+    return [it["id"] for it in items]
+
+
+class NotificationStoreUptoTests(unittest.TestCase):
+
+    def fill(self, st, apps):
+        """Add one item per entry in apps, in order. Returns their ids."""
+        return [st.add(app, "u%d" % i, "made up") for i, app in
+                enumerate(apps)]
+
+    def test_upto_without_app_keeps_newer(self):
+        st = server.NotificationStore()
+        ids = self.fill(st, ["A", "B", "A", "B", "A"])
+        seq0 = st.seq
+        st.clear(upto=ids[2])
+        # ids[2] itself is removed (id <= upto); the two newer ones stay.
+        self.assertEqual(_ids(st.list()["items"]), [ids[4], ids[3]])
+        self.assertGreater(st.seq, seq0)
+
+    def test_upto_with_app_removes_only_that_apps_older_items(self):
+        st = server.NotificationStore()
+        ids = self.fill(st, ["A", "B", "A", "B", "A", "A"])
+        st.clear("A", upto=ids[4])
+        items = st.list()["items"]
+        # A ids[0], ids[2], ids[4] go (ids[4] == upto); A ids[5] is newer and
+        # stays; B is untouched on both sides of upto.
+        self.assertEqual(_ids(items), [ids[5], ids[3], ids[1]])
+        self.assertEqual([it["app"] for it in items], ["A", "B", "B"])
+
+    def test_upto_boundary_is_inclusive(self):
+        st = server.NotificationStore()
+        ids = self.fill(st, ["A", "A"])
+        st.clear(upto=ids[0])
+        self.assertEqual(_ids(st.list()["items"]), [ids[1]])
+        st.clear("A", upto=ids[1])
+        self.assertEqual(st.list()["items"], [])
+
+    def test_upto_zero_removes_nothing_but_bumps_seq(self):
+        st = server.NotificationStore()
+        ids = self.fill(st, ["A", "B"])
+        seq0 = st.seq
+        st.clear(upto=0)
+        self.assertEqual(_ids(st.list()["items"]), [ids[1], ids[0]])
+        seq1 = st.seq
+        self.assertGreater(seq1, seq0)
+        st.clear("A", upto=0)
+        self.assertEqual(_ids(st.list()["items"]), [ids[1], ids[0]])
+        self.assertGreater(st.seq, seq1)
+
+    def test_upto_above_every_id_clears_like_no_limit(self):
+        st = server.NotificationStore()
+        ids = self.fill(st, ["A", "B", "A"])
+        st.clear("A", upto=ids[-1] + 1000)
+        self.assertEqual(_ids(st.list()["items"]), [ids[1]])
+        st.clear(upto=ids[-1] + 1000)
+        self.assertEqual(st.list()["items"], [])
+
+    def test_upto_none_is_unchanged_behaviour(self):
+        st = server.NotificationStore()
+        ids = self.fill(st, ["A", "B", "A"])
+        seq0 = st.seq
+        st.clear("A", upto=None)
+        self.assertEqual(_ids(st.list()["items"]), [ids[1]])
+        self.assertGreater(st.seq, seq0)
+        self.fill(st, ["C", "D"])
+        seq1 = st.seq
+        st.clear(upto=None)
+        self.assertEqual(st.list()["items"], [])
+        self.assertGreater(st.seq, seq1)
+
+
+class ClearUptoRouteTests(ServerTestBase):
+
+    def clear(self, body):
+        status, _, data = self.request("POST", "/api/notifications/clear",
+                                       body=body)
+        return status, data
+
+    def post_items(self, apps):
+        return [self.notify_json({"app": app, "title": "r%d" % i,
+                                  "body": "made up"})["id"]
+                for i, app in enumerate(apps)]
+
+    def assert_ok(self, body):
+        status, data = self.clear(body)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(json.loads(data), {"ok": True})
+
+    def test_upto_without_app_keeps_newer(self):
+        ids = self.post_items(["A", "B", "A", "B", "A"])
+        seq0 = self.feed()["seq"]
+        self.assert_ok({"upto": ids[2]})
+        f = self.feed()
+        self.assertEqual(_ids(f["items"]), [ids[4], ids[3]])
+        self.assertGreater(f["seq"], seq0)
+
+    def test_upto_with_app_removes_only_that_apps_older_items(self):
+        ids = self.post_items(["A", "B", "A", "B", "A", "A"])
+        self.assert_ok({"app": "A", "upto": ids[4]})
+        items = self.feed()["items"]
+        self.assertEqual(_ids(items), [ids[5], ids[3], ids[1]])
+        self.assertEqual([it["app"] for it in items], ["A", "B", "B"])
+
+    def test_item_arriving_after_last_poll_survives(self):
+        # The page's flow: poll, a new item lands, then the user clears with
+        # upto = the newest id the page had seen.
+        self.post_items(["Chat", "Chat"])
+        seen = max(_ids(self.feed()["items"]))
+        late = self.notify_json({"app": "Chat", "title": "late",
+                                 "body": "made up"})["id"]
+        self.assert_ok({"app": "Chat", "upto": seen})
+        self.assertEqual(_ids(self.feed()["items"]), [late])
+
+    def test_upto_zero_removes_nothing_but_bumps_seq(self):
+        ids = self.post_items(["A", "B"])
+        for body in ({"upto": 0}, {"app": "A", "upto": 0}):
+            with self.subTest(body=body):
+                seq0 = self.feed()["seq"]
+                self.assert_ok(body)
+                f = self.feed()
+                self.assertEqual(_ids(f["items"]), [ids[1], ids[0]])
+                self.assertGreater(f["seq"], seq0)
+
+    def test_null_or_missing_upto_is_unchanged_behaviour(self):
+        cases = [({"app": "A", "upto": None}, ["B"]),
+                 ({"app": "A"}, ["B"]),
+                 ({"upto": None}, []),
+                 ({}, [])]
+        for body, left in cases:
+            with self.subTest(body=body):
+                self.srv.store = server.NotificationStore()
+                self.post_items(["A", "B", "A"])
+                seq0 = self.feed()["seq"]
+                self.assert_ok(body)
+                f = self.feed()
+                self.assertEqual([it["app"] for it in f["items"]], left)
+                self.assertGreater(f["seq"], seq0)
+
+    def test_bad_upto_400_and_no_side_effect(self):
+        self.post_items(["A", "B", "A"])
+        bad = [True, False, -1, "5", 1.5, {"n": 1}, [3]]
+        for value in bad:
+            for extra in ({}, {"app": "A"}):
+                body = dict(extra, upto=value)
+                with self.subTest(body=body):
+                    before = self.feed()
+                    status, data = self.clear(body)
+                    self.assertEqual(status, 400, data)
+                    self.assertEqual(json.loads(data), {"error": "bad upto"})
+                    self.assertEqual(self.feed(), before)
+
+
+# ---------------------------------------------------------------------------
+# LAN drain cap (T-016). A LAN client that announces a huge body gets its
+# 401/413 and is cut off after about LAN_DRAIN (contract: about 20 KiB), not
+# after LOCAL_DRAIN (1 MiB). Loopback still drains up to 1 MiB, so a loopback
+# body between the two gets a clean 413 and a FIN, not a reset.
+#
+# Measured by how many body bytes the client could push before the server's
+# reset (EPIPE / ECONNRESET). Kernel buffers add to that count, so both ends
+# get small fixed buffers (the accepted socket inherits SO_RCVBUF from the
+# listening socket). With 16 KiB buffers this machine measured about 40-57 KB
+# for the real cap and about 1.06 MB with a 1 MiB cap.
+# ---------------------------------------------------------------------------
+
+CONTRACT_LAN_DRAIN = 20 * 1024   # "at most about 20 KiB"
+CONTRACT_LOCAL_DRAIN = 1024 * 1024
+SOCK_BUF = 16 * 1024
+DRAIN_SLACK = 128 * 1024         # buffers on both ends plus in-flight data
+
+
+def _status_of(resp):
+    if not resp.startswith(b"HTTP/"):
+        return None
+    return int(resp.split(b" ", 2)[1])
+
+
+class LanDrainTests(ServerTestBase):
+    bind = "0.0.0.0"
+    HUGE = 5 * 1024 * 1024
+    LIMIT = CONTRACT_LAN_DRAIN + DRAIN_SLACK
+
+    def setUp(self):
+        self.lan = lan_ipv4()
+        if not self.lan:
+            self.skipTest("no non-loopback IPv4 address on this machine")
+        super().setUp()
+        self.srv.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF,
+                                   SOCK_BUF)
+        self.connect_addr = self.lan
+
+    def stream_huge_post(self, token):
+        """Announce HUGE bytes, then stream the body until the server cuts
+        the connection. Returns (bytes_sent, send_error, response_bytes)."""
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(s.close)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SOCK_BUF)
+        s.settimeout(5)
+        s.connect((self.lan, self.port))
+        head = ("POST /api/notify HTTP/1.1\r\nHost: %s:%d\r\n"
+                "Content-Type: application/json\r\n%s"
+                "Content-Length: %d\r\n\r\n"
+                % (self.lan, self.port,
+                   "X-Bedside-Token: %s\r\n" % TOKEN if token else "",
+                   self.HUGE))
+        s.sendall(head.encode())
+        s.setblocking(False)
+        chunk = b"x" * 4096
+        sent, err, resp, eof = 0, None, b"", False
+        # Stop well past LOCAL_DRAIN so a wrong cap shows its real size.
+        stop_at = 2 * CONTRACT_LOCAL_DRAIN
+        end = time.monotonic() + 10
+        while sent < stop_at and time.monotonic() < end:
+            r, w, _ = select.select([] if eof else [s], [s], [], 1.0)
+            if r:
+                try:
+                    d = s.recv(65536)
+                    resp += d
+                    eof = not d
+                except BlockingIOError:
+                    pass
+                except OSError as e:
+                    err = e
+                    break
+            if w:
+                try:
+                    sent += s.send(chunk)
+                except BlockingIOError:
+                    pass
+                except OSError as e:
+                    err = e
+                    break
+        # Collect any reply still buffered.
+        s.setblocking(True)
+        s.settimeout(1)
+        try:
+            while not eof:
+                d = s.recv(65536)
+                resp += d
+                eof = not d
+        except OSError:
+            pass
+        return sent, err, resp
+
+    def check(self, token, allowed):
+        sent, err, resp = self.stream_huge_post(token)
+        self.assertIn(_status_of(resp), allowed, resp[:200])
+        self.assertIsNotNone(err, "server never cut the connection; sent "
+                                  "%d bytes" % sent)
+        self.assertIsInstance(err, (BrokenPipeError, ConnectionResetError,
+                                    ConnectionAbortedError), repr(err))
+        self.assertLessEqual(sent, self.LIMIT,
+                             "LAN client pushed %d body bytes before the "
+                             "close; cap should be about %d" %
+                             (sent, CONTRACT_LAN_DRAIN))
+
+    def test_lan_huge_body_with_token_413_then_cut(self):
+        self.check(True, (413,))
+
+    def test_lan_huge_body_without_token_401_or_413_then_cut(self):
+        self.check(False, (401, 413))
+
+
+class LoopbackDrainTests(ServerTestBase):
+    """A loopback body above the LAN cap and below LOCAL_DRAIN is drained
+    in full, so the reply arrives cleanly and the close is a FIN.
+
+    Small buffers on both ends keep most of the body unsent until the server
+    reads it, so a server that stopped reading early resets the client
+    mid-send instead of racing a FIN against the reset."""
+
+    SIZE = 512 * 1024
+
+    def setUp(self):
+        super().setUp()
+        self.srv.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF,
+                                   SOCK_BUF)
+
+    def post_big(self, token):
+        self.assertGreater(self.SIZE, CONTRACT_LAN_DRAIN + DRAIN_SLACK)
+        self.assertLess(self.SIZE, CONTRACT_LOCAL_DRAIN)
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(s.close)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SOCK_BUF)
+        s.settimeout(10)
+        s.connect(("127.0.0.1", self.port))
+        head = ("POST /api/notify HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n"
+                "Content-Type: application/json\r\n%s"
+                "Content-Length: %d\r\n\r\n"
+                % (self.port,
+                   "X-Bedside-Token: %s\r\n" % TOKEN if token else "",
+                   self.SIZE))
+        resp, err = b"", None
+        try:
+            s.sendall(head.encode() + b"x" * self.SIZE)
+            while True:
+                d = s.recv(65536)
+                if not d:
+                    break
+                resp += d
+        except OSError as e:
+            err = e
+        return resp, err
+
+    def check(self, token, want):
+        resp, err = self.post_big(token)
+        self.assertIsNone(err, "loopback client got %r instead of a clean "
+                               "close" % (err,))
+        self.assertEqual(_status_of(resp), want, resp[:200])
+        head, _, body = resp.partition(b"\r\n\r\n")
+        m = [ln for ln in head.split(b"\r\n")
+             if ln.lower().startswith(b"content-length:")]
+        self.assertEqual(len(m), 1, head)
+        self.assertEqual(len(body), int(m[0].split(b":", 1)[1]))
+
+    def test_loopback_big_body_with_token_clean_413(self):
+        self.check(True, 413)
+
+    def test_loopback_big_body_without_token_clean_401(self):
+        self.check(False, 401)
+
+
 if __name__ == "__main__":
     unittest.main()

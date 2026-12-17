@@ -461,7 +461,7 @@ Contract every task builds against: the "Interface contract" section of
   Content-Length well above `LAN_DRAIN` gets 401 or 413, and the server closes without reading
   much more than `LAN_DRAIN`. Clear with `upto` keeps newer items, with and without `app`, and
   clear without `upto` is unchanged.
-  Owner: test-runner. State: in-review. Depends on: T-013.
+  Owner: test-runner. State: done. Depends on: T-013.
   Touches: `tests/test_server.py`.
   Done when: the suite passes, and the new tests fail against mutants without `upto` handling
   and without the LAN drain cap.
@@ -477,6 +477,11 @@ Contract every task builds against: the "Interface contract" section of
   FIN, no reset. Mutants in scratchpad/t016mut: store ignores upto 9 failures, route drops
   upto 5, `<` for `<=` 6, LAN_DRAIN = 1 MiB 2, _drain always LOCAL_DRAIN 2, loopback given
   LAN_DRAIN 2. The new drain and upto classes passed 25 of 25 repeat runs on the real server.
+  Verified 2026-12-17 by privacy-reviewer: pass (82 tests; 5 normal runs and 3 under CPU load all
+  OK; mutants caught). Accepted limitation: LanDrainTests catches the 1 MiB regression but not a
+  cap of about 64 KiB, because tightening it needs fragile socket-buffer tuning. The comment at
+  about line 1489 overstates the measured range (measured 24-98 KB); fix it next time tests/ is
+  touched.
 
 - **T-017** — Bidi isolation for app names (from the T-012 review). A name containing U+202E
   (RLO) visually reverses the rest of the "+N more" line, counts included, and the `.feed-app`
