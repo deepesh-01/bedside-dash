@@ -434,7 +434,7 @@ Contract every task builds against: the "Interface contract" section of
   (c) Refuse abbreviated `--port` forms (`--p`, `--po`, `--por`, and their `=` forms).
   (d) Ignore INT and TERM during cleanup (`trap '' INT TERM`), so a second Ctrl-C can't
   orphan the server.
-  Owner: feed-server. State: in-review. Depends on: T-008.
+  Owner: feed-server. State: done. Depends on: T-008.
   Touches: `run.sh`.
   Done when: each case is reproduced before and fixed after, and the cold start and clean
   exit still pass.
@@ -454,25 +454,52 @@ Contract every task builds against: the "Interface contract" section of
   cold start with a stale lock, the SIGINT run with caffeinate and the reuse of a real
   server are all clean, and nothing is left running. Harnesses:
   /private/tmp/claude-501/s/757133540835/scratchpad/t015/h_*.sh.
+  Verified 2026-12-17 by privacy-reviewer: pass, no findings (all four cases fail on HEAD and pass
+  now; cold start, stale lock, SIGINT and missing Brave clean; token never in argv or a file).
 
 - **T-016** — Tests for clear `upto` (T-013) and the LAN drain cap. A LAN POST with a
   Content-Length well above `LAN_DRAIN` gets 401 or 413, and the server closes without reading
   much more than `LAN_DRAIN`. Clear with `upto` keeps newer items, with and without `app`, and
   clear without `upto` is unchanged.
-  Owner: test-runner. State: todo. Depends on: T-013.
+  Owner: test-runner. State: in-review. Depends on: T-013.
   Touches: `tests/test_server.py`.
   Done when: the suite passes, and the new tests fail against mutants without `upto` handling
   and without the LAN drain cap.
+  Notes (2026-12-17, test-runner): 16 new tests, suite Ran 82, OK, no skips. Classes:
+  NotificationStoreUptoTests (store, 6) and ClearUptoRouteTests (HTTP, 6) cover upto without
+  app, with app (other apps and newer items survive), inclusive boundary, upto 0 (nothing
+  removed, seq bumps), null or missing upto unchanged, a late item surviving a clear, and
+  400 `{"error": "bad upto"}` with no seq change for true, false, -1, "5", 1.5, {"n": 1} and
+  [3], with and without app. LanDrainTests (2, LAN IP, skip if none) stream a 5 MB body and
+  assert 413 (token) or 401/413 (no token), a reset, and at most 20 KiB + 128 KiB sent. Both
+  ends use 16 KiB socket buffers so the count is stable (real about 40-57 KB, 1 MiB cap about
+  1.07 MB). LoopbackDrainTests (2) send 512 KiB on loopback and require a clean 413/401 with a
+  FIN, no reset. Mutants in scratchpad/t016mut: store ignores upto 9 failures, route drops
+  upto 5, `<` for `<=` 6, LAN_DRAIN = 1 MiB 2, _drain always LOCAL_DRAIN 2, loopback given
+  LAN_DRAIN 2. The new drain and upto classes passed 25 of 25 repeat runs on the real server.
 
 - **T-017** — Bidi isolation for app names (from the T-012 review). A name containing U+202E
   (RLO) visually reverses the rest of the "+N more" line, counts included, and the `.feed-app`
   header has the same problem. Wrap each name in U+2068 and U+2069 (FSI/PDI) in the more-line
   builder, and set `unicode-bidi: isolate` on `.feed-app` and on any other element showing an
   item field next to app-controlled text.
-  Owner: screen-builder. State: todo. Depends on: T-012.
+  Owner: screen-builder. State: in-review. Depends on: T-012.
   Touches: `web/feed.js`, `web/style.css`.
   Done when: with the app name "\u202eMail" ahead of 12 hidden apps, the more line reads
   correctly with the right counts, and the header shows the group count unreversed.
+  Notes (2026-12-17, screen-builder): `feed.js` gains `isoApp(app)`, which returns the display
+  name wrapped in U+2068 ... U+2069 after stripping any U+2066-U+2069 already in the name (a
+  stray PDI in the name would otherwise close the isolate early). It is used for the names in
+  the bottom "+N more from ..." line and in the per-group "+k more from <app>" line. All text
+  still goes in via textContent. `style.css` sets `unicode-bidi: isolate` on `.feed-app`,
+  `.feed-title` and `.feed-body`. Verified on port 18717 with a temp HOME, made-up items
+  (app "\u202eMail" ahead of Old0..Old11, a "\u202eChat 1" group of 4, Hebrew and Arabic
+  apps): the more line reads "+13 more from liaM, Old11, Old10 and 10 others" at 1280x800 and
+  1920x1080, its visual x order (+, more, from, names, and, others; digit 1 left of 3) is
+  correct, the hidden count equals total minus shown, the "\u202eChat 1" header shows count 4
+  to the right of the name, noScroll holds, and Hebrew/Arabic names render naturally. Also
+  checked a name "\u2069\u202eMail": same correct line. Screenshots:
+  /private/tmp/claude-501/s/757133540835/scratchpad/t017-*.png.
 
 - **T-009** — End-to-end check. Simulate the phone with a curl to the LAN IP, confirm the
   item renders on the dashboard, then do a real-phone test with the user.

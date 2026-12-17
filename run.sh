@@ -23,9 +23,10 @@ SERVER_PID=""
 BRAVE_PID=""
 
 # --port would make server.py listen somewhere this script isn't polling.
+# argparse also expands --p, --po and --por to --port, so refuse those too.
 for arg in "$@"; do
   case "$arg" in
-    --port|--port=*)
+    --p|--po|--por|--port|--p=*|--po=*|--por=*|--port=*)
       echo "run.sh: set the port with PORT=<n> ./run.sh, not --port" >&2
       exit 2
       ;;
@@ -33,8 +34,24 @@ for arg in "$@"; do
 done
 
 up() {
-  # 200 on / means a dashboard is answering. -o /dev/null: the body is the page.
-  [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 "$URL/" 2>/dev/null)" = "200" ]
+  # 200 on /web/feed.js means a bedside-dash server is answering. Any HTTP
+  # server answers 200 on /, so / alone could make us reuse the wrong thing.
+  [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 1 "$URL/web/feed.js" 2>/dev/null)" = "200" ]
+}
+
+profile_owner() {
+  # Prints the pid of a browser still running on $PROFILE (say, left over after
+  # an earlier run.sh was SIGKILLed). Chromium keeps SingletonLock as a symlink
+  # to "<host>-<pid>". A stale link, or a pid since reused by another program,
+  # doesn't count: the live process must carry our --user-data-dir.
+  local target pid
+  target="$(readlink "$PROFILE/SingletonLock" 2>/dev/null)" || return 0
+  pid="${target##*-}"
+  case "$pid" in ''|*[!0-9]*) return 0 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 0
+  case "$(ps -ww -o command= -p "$pid" 2>/dev/null)" in
+    *"--user-data-dir=$PROFILE"*) echo "$pid" ;;
+  esac
 }
 
 stop_pid() {
@@ -50,8 +67,13 @@ stop_pid() {
   wait "$pid" 2>/dev/null || true
 }
 
+CLEANED=""
 cleanup() {
-  trap - EXIT INT TERM
+  # Ignore INT and TERM from here on, so a second Ctrl-C can't kill this script
+  # before the server is stopped. The flag keeps a second call a no-op.
+  trap '' INT TERM
+  [ -z "$CLEANED" ] || return 0
+  CLEANED=1
   # 2>/dev/null hides bash's "Terminated: 15" job notice for our own kill.
   if [ -n "$BRAVE_PID" ]; then stop_pid "$BRAVE_PID" 2>/dev/null; fi
   # Only stop a server we started; a reused one belongs to someone else.
@@ -59,8 +81,9 @@ cleanup() {
   if [ -n "$SERVER_PID" ]; then stop_pid "$SERVER_PID" 2>/dev/null; fi
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# Ignore repeats first, so a second signal can't land before cleanup does it.
+trap "trap '' INT TERM; exit 130" INT
+trap "trap '' INT TERM; exit 143" TERM
 
 if up; then
   echo "run.sh: reusing the server already answering on $URL"
@@ -102,7 +125,14 @@ if [ ! -x "$BRAVE" ]; then
 fi
 
 mkdir -p "$PROFILE"
-if [ -n "$SERVER_PID" ]; then
+# A Brave already on this profile takes the URL from the one we launch, which
+# then exits within a second. Without this check run.sh would read that as
+# Cmd+Q and stop the server the window is about to load.
+OLD_BRAVE="$(profile_owner)"
+if [ -n "$OLD_BRAVE" ]; then
+  echo "run.sh: a Brave from an earlier run is still open on the dashboard profile (pid $OLD_BRAVE)."
+  echo "run.sh: handing it the dashboard URL instead of starting a new kiosk instance."
+elif [ -n "$SERVER_PID" ]; then
   echo "run.sh: opening the dashboard full screen. To leave kiosk mode press Cmd+Q (the server stops too)."
 else
   echo "run.sh: opening the dashboard full screen. To leave kiosk mode press Cmd+Q."
@@ -120,3 +150,11 @@ fi
 BRAVE_PID=$!
 wait "$BRAVE_PID" || true
 BRAVE_PID=""
+
+# After a hand-off, Brave exiting says nothing about the window, so keep our
+# server up until Ctrl-C. A reused server isn't ours to wait on.
+if [ -n "$OLD_BRAVE" ] && [ -n "$SERVER_PID" ]; then
+  echo "run.sh: the server keeps running until you press Ctrl-C here (Cmd+Q in Brave won't stop it this time)."
+  wait "$SERVER_PID" || true
+  SERVER_PID=""
+fi
