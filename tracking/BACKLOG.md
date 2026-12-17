@@ -40,8 +40,38 @@ Contract every task builds against: the "Interface contract" section of
 - **T-002** — LAN exposure and the notification backend. Bind 0.0.0.0, add the `is_local`
   guard, token bootstrap, `NotificationStore`, `/api/notify`, `/api/notifications`, dismiss,
   clear, caffeinate, and the startup print of the ingest URL (never the content).
-  Owner: feed-server. State: todo. Depends on: T-001.
+  Owner: feed-server. State: in-review. Depends on: T-001.
   Touches: `server.py`.
+  Notes (feed-server, 2026-12-17): Built in server.py only. udp_send, discover and
+  static_file are unchanged. Every HTTP method goes through Handler._dispatch (the
+  `__getattr__` hook answers any `do_<METHOD>`). POST /api/notify is checked first. After
+  that, any other method or route is 404, a known loopback route from a non-local client is
+  403, and otherwise the route runs. is_local accepts client IPs 127.0.0.1, ::1 and
+  ::ffff:127.0.0.1, and the Host hostname must be 127.0.0.1 or localhost (any case, optional
+  numeric port). A bracketed `[::1]` Host is parsed but rejected because the contract lists
+  only those two names. A missing Host is not local. NotificationStore has add (returns the
+  id, or None on a duplicate), list, dismiss, clear(app=None) and a `seq` property. It takes
+  an optional clock argument for tests. Dismiss always bumps seq, even for an unknown id.
+  Ingest checks the token, then the 16 KiB cap, then the JSON. Fields are truncated, and the
+  ignored check runs after truncation. Server.handle_error is silent. Parse errors,
+  including RecursionError from deeply nested JSON, return 400 with fixed messages. Any
+  unread request body is drained (up to 1 MiB) before close, so 401/403/413 replies are not
+  lost to a TCP reset. Also added: a 15 s socket timeout, `Cache-Control: no-store` on JSON
+  replies, and a flushed startup print. The 16 KiB cap applies to /api/cmd too.
+  Verified on port 8191 with BEDSIDE_TOKEN=testtoken and --no-caffeinate, against the LAN
+  IP and 127.0.0.1. Results: notify 200 with an id (header and ?token=); 401 with no token
+  or a wrong one; 400 for bad JSON; 413 for a 20 KB body; ignored for an empty item;
+  duplicate on a repeat; truncation to 64/200/1000. A LAN GET of /api/notifications got
+  403, as did dismiss and clear from the LAN. Host evil.com, an empty Host and [::1] from
+  loopback all got 403. 55 posts kept 50, newest first (n55 down to n5). Dismiss,
+  clear-by-app and clear-all each moved seq. From the LAN, HEAD, PUT, OPTIONS, DELETE, PATCH
+  and FOO all got 404. stderr was 0 bytes after deep-nesting, bad UTF-8, bad or negative
+  Content-Length, a short body and a garbage request line, and the marker string never
+  appeared in stdout or stderr. /api/cmd getPilot relayed. /api/discover found the bulb,
+  but it returns [] on some tries with both the original wiz_control.discover and the new
+  copy, so the bulb's reply is flaky. Token bootstrap was tested in a temp HOME: file 0600,
+  dir 0700, token printed only on creation or with --show-token. caffeinate -d -i -w <pid>
+  started without the flag and exited when the server was killed, including with kill -9.
   Added 2026-12-17 from the T-001 review: (a) override the server's `handle_error` so
   exceptions never print a traceback or message to stderr (it could carry notification text),
   and wrap handler parsing so bad input returns 400. (b) The access guard must run for every
@@ -61,7 +91,7 @@ Contract every task builds against: the "Interface contract" section of
   required and constant-time compare in use; 401, 400 and 413 paths; field truncation;
   cap of 50 with the oldest dropped; 10-second dedupe; dismiss of an unknown id; clear-all
   and clear-by-app; `seq` going up; `is_local` truth table (including a LAN client IP,
-  `Host: evil.com` from loopback, and `[::1]`); the static path traversal attempt
+  `Host: evil.com` from loopback, Host `[::1]` refused, and a missing Host refused); the static path traversal attempt
   `/web/../server.py` returning 404; and the server never writing notification text to
   stdout or stderr.
 
@@ -72,12 +102,32 @@ Contract every task builds against: the "Interface contract" section of
   brightness, presets, a compact temp/color/scene/speed area, music sync and the
   visualizer. The scan card collapses once a bulb connects. Dark, high contrast, large
   type, no page scroll at 1280x800 or larger.
-  Owner: screen-builder. State: todo. Depends on: T-001. Can run alongside T-002.
+  Owner: screen-builder. State: done. Depends on: T-001. Can run alongside T-002.
   Touches: `web/index.html`, `web/style.css`, `web/shell.js`, `web/bulb.js` (DOM wiring
   only, with the music and bulb logic unchanged).
   Done when: every bulb feature from wiz_control.py still works in the new layout, the
   feed region shows a static empty state, the clock ticks, and
   `document.documentElement.scrollHeight <= innerHeight` at 1280x800 and 1920x1080.
+  Notes (screen-builder, 2026-12-17): index.html rebuilt as a 2fr/1fr grid: main column
+  holds the clock header (#clock-hm, #clock-ampm, #clock-date) and `<section id="feed">`
+  with #feed-list (empty), #feed-more (hidden) and #feed-empty ("No notifications"); the
+  feed.js script tag is a comment. Side panel: status line, #scancard, then #controls
+  (power, brightness, 8 presets in a 4x2 grid, temp/color/scene/speed rows, music + viz).
+  bulb.js diff is two spots: on connect it enables #controls and sets #scancard.hidden
+  (replacing the three old card ids), and a ResizeObserver calls the existing sizeCanvas
+  because the canvas now flexes to fill the panel. shell.js gains the clock (Intl
+  formatters, re-render each second scheduled on the second boundary) and the full-screen
+  button is now an SVG icon, so fullscreenchange updates aria-label/title not text. The
+  music hint moved to the music button's title. Side panel type scales with viewport.
+  Verified with tools/cdp_check.py on port 8231 at 1280x800 and 1920x1080: JS EXCEPTIONS 0,
+  noScroll true, 8 presets, 33 scene options, empty state present, bulb connected, controls
+  enabled, scan card hidden. Music-on layout checked with getUserMedia and fetch stubbed (no
+  commands reached the bulb): canvas 361x200 at 1280, 556x349 at 1920, no scroll; one
+  synthetic drawViz frame drew the orb in the set colour. Clock: 3 renders in 3.2 s.
+  Not checked: live mic audio (headless keeps AudioContext suspended), real full-screen
+  and wake lock (need a user gesture / visible window); their code is unchanged.
+  Verified 2026-12-17 by privacy-reviewer: pass, no findings (noScroll at 1280x800 and
+  1920x1080 in the searching and music-on states, no external loads, bulb.js logic unchanged).
 
 - **T-005** — Feed UI. Poll every 1.5 seconds and render only when `seq` changes. Group
   by app with the newest group first. Each item shows title, body (clamped to 2 lines) and

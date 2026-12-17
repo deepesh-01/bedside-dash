@@ -80,9 +80,8 @@ async function runScan(auto) {
   }
   bulb = list[0];
   if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
-  $("panel").classList.remove("disabled");
-  $("presetcard").classList.remove("disabled");
-  $("musiccard").classList.remove("disabled");
+  $("controls").classList.remove("disabled");
+  $("scancard").hidden = true;   // scan card only shows while searching
   $("dot").classList.add("ok");
   $("who").textContent = bulb.ip + (bulb.module ? "  ·  " + bulb.module : "");
   setStatus($("scanmsg"), list.length > 1 ? (list.length + " bulbs, using first") : "Connected");
@@ -129,6 +128,8 @@ function sizeCanvas() {
   vcv.height = vcv.clientHeight * dpr;
 }
 window.addEventListener("resize", sizeCanvas);
+// The visualizer flexes to fill the side panel, so also re-size on layout changes.
+if (window.ResizeObserver) new ResizeObserver(sizeCanvas).observe($("viz"));
 
 function drawViz(data) {
   if (!vcx) return;

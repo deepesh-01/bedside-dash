@@ -20,8 +20,9 @@ Never commit tokens, real notification samples, LAN IPs or WiFi names.
 
 ## In flight
 
-- T-001 port to server.py plus web/ (feed-server).
-- T-006 Android forwarder research (forwarder-researcher).
+- T-001 done (reviewed, committed 964991e). T-006 done (MacroDroid).
+- T-002 notification backend (feed-server), running.
+- T-004 dashboard layout (screen-builder), running in parallel. The two touch separate files.
 
 ## Blocked
 
@@ -29,7 +30,8 @@ Nothing.
 
 ## Next action
 
-Review T-001, then run T-002 (server backend) and T-004 (dashboard layout) in parallel.
+Review T-002 and T-004, then run T-003 (tests) and T-008 (run.sh) in parallel with T-005
+(feed UI). Then T-007 (phone guide) and T-009 (real-phone end-to-end).
 
 ## Open questions for the user
 

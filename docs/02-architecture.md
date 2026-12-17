@@ -41,7 +41,8 @@ panel. Nothing is written to disk except the ingest token.
 Base URL for the page: `http://127.0.0.1:8099`. All JSON.
 
 Loopback-only routes. These return 403 unless the client IP is `127.0.0.1` or `::1` and
-the Host header's hostname is `127.0.0.1` or `localhost`:
+the Host header's hostname is `127.0.0.1` or `localhost`. A Host of `[::1]` is refused,
+because the server binds IPv4 only, and a missing Host header is refused too:
 - `GET /` serves `web/index.html`.
 - `GET /web/<name>` serves a file from `web/`. Only `.html .css .js .svg .png .ico` are
   served, with no subdirectories and no `..`. Anything else returns 404.
@@ -57,7 +58,7 @@ the Host header's hostname is `127.0.0.1` or `localhost`:
 
 LAN route. Any client may call it, and it needs the token:
 - `POST /api/notify`. The token goes in the header `X-Bedside-Token: <token>` or the query
-  string `?token=<token>`. The page compares it with `hmac.compare_digest`. The body is
+  string `?token=<token>`. The server compares it with `hmac.compare_digest`. The body is
   `{"app": str, "title": str, "body": str}`; missing fields become `""` and extra fields
   are ignored. Values are truncated to 64, 200 and 1000 characters. A request larger than
   16 KiB returns 413. Bad JSON returns 400 and a bad or missing token returns 401. If the

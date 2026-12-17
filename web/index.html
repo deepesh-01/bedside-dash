@@ -3,84 +3,97 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WiZ Control</title>
+<title>Bedside</title>
 <link rel="stylesheet" href="/web/style.css">
 </head>
 <body>
-<div class="wrap">
-  <div class="head">
-    <div>
-      <h1>WiZ Control</h1>
-      <div class="sub"><span id="dot" class="dot"></span><span id="who">no bulb yet</span></div>
-    </div>
-    <button id="fs" class="fsbtn">Full screen</button>
-  </div>
+<div class="dash">
 
-  <div class="card">
-    <button id="scan" class="scan">Scan for bulb</button>
-    <div id="scanmsg" class="status"></div>
-  </div>
+  <main class="main">
+    <header class="clock" id="clock">
+      <div class="clock-time"><span id="clock-hm">--:--</span><span id="clock-ampm" class="clock-ampm"></span></div>
+      <div id="clock-date" class="clock-date"></div>
+      <button id="fs" class="fsbtn" type="button" aria-label="Full screen" title="Full screen">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none"
+             stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>
+        </svg>
+      </button>
+    </header>
 
-  <div class="cols">
-  <div id="panel" class="card disabled">
-    <div class="row">
-      <button id="power" class="power off">Toggle</button>
-    </div>
-    <div class="row">
-      <label>Brightness</label>
-      <input id="dim" type="range" min="10" max="100" value="80">
-      <span id="dimv" class="val">80%</span>
-    </div>
-    <div class="row">
-      <label>White</label>
-      <input id="temp" type="range" min="2200" max="6500" value="4000">
-      <span id="tempv" class="val">4000K</span>
-    </div>
-    <div class="row">
-      <label>Color</label>
-      <input id="color" type="color" value="#ffb74d">
-      <button id="applycolor">Apply</button>
-    </div>
-    <div class="row">
-      <label>Scene</label>
-      <select id="scene"></select>
-    </div>
-    <div class="row">
-      <label>Speed</label>
-      <input id="speed" type="range" min="10" max="200" value="100">
-      <span id="speedv" class="val">100</span>
-    </div>
-    <div id="msg" class="status"></div>
-  </div>
+    <!-- Feed region. T-005 renders into #feed-list via web/feed.js. -->
+    <section id="feed" class="feed" aria-label="Notifications" aria-live="polite">
+      <div id="feed-list" class="feed-list"></div>
+      <div id="feed-more" class="feed-more" hidden></div>
+      <div id="feed-empty" class="feed-empty">No notifications</div>
+    </section>
+  </main>
 
-  <div id="presetcard" class="card disabled">
-    <p class="section">Presets</p>
-    <div class="grid">
-      <button data-p="reading">Reading</button>
-      <button data-p="warm">Warm dim</button>
-      <button data-p="movie">Movie</button>
-      <button data-p="focus">Focus</button>
-      <button data-p="sunset">Sunset</button>
-      <button data-p="relax">Relax</button>
-      <button data-p="night">Night light</button>
-      <button data-p="party">Party</button>
+  <aside class="side" id="side">
+    <div class="sub"><span id="dot" class="dot"></span><span id="who">no bulb yet</span></div>
+
+    <div id="scancard" class="card scancard">
+      <button id="scan" class="scan" type="button">Scan for bulb</button>
+      <div id="scanmsg" class="status"></div>
+      <div class="hint">If nothing is found, the bulb isn't on the 2.4 GHz network yet.</div>
     </div>
-  </div>
 
-  <div id="musiccard" class="card disabled">
-    <p class="section">Music sync</p>
-    <button id="music" class="music">Start music sync</button>
-    <canvas id="viz" class="viz"></canvas>
-    <div id="musicmsg" class="status"></div>
-    <div class="hint">Uses the Mac mic. Bass drives red, mids green, highs blue,
-      loudness drives brightness. Smoothed and rate-capped, no harsh strobing.</div>
-  </div>
-  </div>
+    <div id="controls" class="controls disabled">
+      <button id="power" class="power off" type="button">Toggle</button>
 
-  <div class="hint">Localhost only. If Scan finds nothing, the bulb isn't on the 2.4 GHz network yet.</div>
+      <div class="row">
+        <label for="dim">Brightness</label>
+        <input id="dim" type="range" min="10" max="100" value="80">
+        <span id="dimv" class="val">80%</span>
+      </div>
+
+      <div class="presets">
+        <button type="button" data-p="reading">Reading</button>
+        <button type="button" data-p="warm">Warm dim</button>
+        <button type="button" data-p="movie">Movie</button>
+        <button type="button" data-p="focus">Focus</button>
+        <button type="button" data-p="sunset">Sunset</button>
+        <button type="button" data-p="relax">Relax</button>
+        <button type="button" data-p="night">Night light</button>
+        <button type="button" data-p="party">Party</button>
+      </div>
+
+      <div class="compact">
+        <div class="row">
+          <label for="temp">White</label>
+          <input id="temp" type="range" min="2200" max="6500" value="4000">
+          <span id="tempv" class="val">4000K</span>
+        </div>
+        <div class="row">
+          <label for="color">Color</label>
+          <input id="color" type="color" value="#ffb74d">
+          <button id="applycolor" type="button">Apply</button>
+        </div>
+        <div class="row">
+          <label for="scene">Scene</label>
+          <select id="scene"></select>
+        </div>
+        <div class="row">
+          <label for="speed">Speed</label>
+          <input id="speed" type="range" min="10" max="200" value="100">
+          <span id="speedv" class="val">100</span>
+        </div>
+        <div id="msg" class="status"></div>
+      </div>
+
+      <div class="musiccard" id="musiccard">
+        <button id="music" class="music" type="button"
+                title="Uses the Mac mic. Bass drives red, mids green, highs blue, loudness drives brightness.">Start music sync</button>
+        <canvas id="viz" class="viz"></canvas>
+        <div id="musicmsg" class="status"></div>
+      </div>
+    </div>
+  </aside>
+
 </div>
 
 <script src="/web/bulb.js"></script>
 <script src="/web/shell.js"></script>
+<!-- <script src="/web/feed.js"></script>  added by T-005 -->
 </body>
 </html>
