@@ -645,7 +645,7 @@ Contract every task builds against: the "Interface contract" section of
   ignored empties and pings) and return it in GET /api/notifications without bumping `seq`.
   Accept `{"ping": true}` as a heartbeat that stores nothing and replies
   `{"ok": true, "ping": true}`. Contract: [[02-architecture]].
-  Owner: feed-server. State: in-review. Depends on: nothing.
+  Owner: feed-server. State: done. Depends on: nothing.
   Touches: `server.py`.
   Done when: curl shows phone_seen null at start, set after a ping, set after a notify; a
   ping stores no item and doesn't bump seq; a bad token doesn't update it; LAN rules are
@@ -666,6 +666,7 @@ Contract every task builds against: the "Interface contract" section of
   Review 2026-12-17 (privacy-reviewer): PASS, no findings. NOT YET COMMITTED: it waits for T-020,
   because tests/test_server.py:672 (test_empty_feed_shape) asserts the old key set and fails
   until T-020 updates it. Commit server.py and tests together.
+  Committed 2026-12-17 together with T-020.
 
 - **T-019** — Dashboard "phone last seen" line. A dim, quiet line in the feed header, for
   example "phone · 4m ago", and "phone not seen yet" when null. Past 45 minutes, show it
@@ -680,7 +681,7 @@ Contract every task builds against: the "Interface contract" section of
   feed behaviour are unchanged.
 
 - **T-020** — Tests for ping and phone_seen.
-  Owner: test-runner. State: in-review. Depends on: T-018.
+  Owner: test-runner. State: done. Depends on: T-018.
   Touches: `tests/test_server.py`.
   Done when: tests cover the null initial value, updates on notify, duplicate, ignored and
   ping, no update on a bad token or a LAN 403, seq unchanged by ping, and no item stored by
@@ -703,6 +704,9 @@ Contract every task builds against: the "Interface contract" section of
   c2_eq_true_ping (`== True`, which 1 and 1.0 satisfy) 4, d_touch_before_token 23,
   e_touch_before_read_json 10, f_touch_on_every_request 49. Every one of the 20 new tests
   fails against at least one mutant.
+  Review 2026-12-17 (privacy-reviewer): PASS, no findings. 102 of 102 OK three times and once
+  under CPU load, 0 skips; the c2 mutant re-run and 3 new mutants were all caught; the
+  line-672 change matches the contract and is stricter. Committed with T-018.
 
 - **T-009** — End-to-end check. Simulate the phone with a curl to the LAN IP, confirm the
   item renders on the dashboard, then do a real-phone test with the user.

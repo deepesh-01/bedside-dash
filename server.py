@@ -208,8 +208,10 @@ class NotificationStore:
     """The last `cap` notifications, newest first, in memory only.
 
     seq goes up on every add, dismiss and clear so the page can skip
-    re-rendering when nothing changed. One lock guards everything because
-    handler threads run concurrently.
+    re-rendering when nothing changed. phone_seen is when the phone last
+    posted with a good token; it does not touch seq, so a heartbeat never
+    forces a re-render. One lock guards everything because handler threads
+    run concurrently.
     """
 
     def __init__(self, cap=50, dedupe_seconds=10, clock=time.time):
@@ -221,6 +223,7 @@ class NotificationStore:
         self._recent = {}  # (app, title, body) -> ts it was last stored
         self._next_id = 1
         self._seq = 0
+        self._phone_seen = None  # epoch float, or None until the phone posts
 
     def add(self, app, title, body):
         """Store one item and return its id, or None if it is a duplicate."""
@@ -242,8 +245,13 @@ class NotificationStore:
             self._seq += 1
             return nid
 
+    def touch(self):
+        """Record that the phone just reached us. Leaves seq alone."""
+        with self._lock:
+            self._phone_seen = self.clock()
+
     def list(self):
-        """Snapshot as the GET /api/notifications reply."""
+        """Snapshot of seq and items for the GET /api/notifications reply."""
         with self._lock:
             return {"seq": self._seq,
                     "items": [dict(it) for it in self._items]}
@@ -269,6 +277,11 @@ class NotificationStore:
     def seq(self):
         with self._lock:
             return self._seq
+
+    @property
+    def phone_seen(self):
+        with self._lock:
+            return self._phone_seen
 
 
 def normalize(req):
@@ -387,7 +400,7 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/discover"):
                 return lambda: self._json(200, discover())
             if path == "/api/notifications":
-                return lambda: self._json(200, self.server.store.list())
+                return self._feed
         elif method == "POST":
             if path == "/api/cmd":
                 return self._cmd
@@ -436,10 +449,23 @@ class Handler(BaseHTTPRequestHandler):
             return self._dispatch
         raise AttributeError(name)
 
+    def _feed(self):
+        store = self.server.store
+        reply = store.list()
+        reply["phone_seen"] = store.phone_seen
+        self._json(200, reply)
+
     def _notify(self):
         if not self._token_ok():
             raise BadRequest(401, "unauthorized")
         req = self._read_json()
+        # Past the token and the parse, this is the phone: duplicates, empties
+        # and pings all count as signs of life.
+        self.server.store.touch()
+        # Heartbeat. Only a JSON true counts, so "true" or 1 stays an item.
+        if req.get("ping") is True:
+            self._json(200, {"ok": True, "ping": True})
+            return
         app, title, body = normalize(req)
         # Android 16 posts empty group summaries; they carry nothing to show.
         if not title.strip() and not body.strip():

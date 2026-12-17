@@ -669,9 +669,11 @@ class FeedRouteTests(ServerTestBase):
 
     def test_empty_feed_shape(self):
         f = self.feed()
-        self.assertEqual(set(f), {"seq", "items"})
+        # Contract (T-018): the reply also carries phone_seen, null at start.
+        self.assertEqual(set(f), {"seq", "items", "phone_seen"})
         self.assertIsInstance(f["seq"], int)
         self.assertEqual(f["items"], [])
+        self.assertIsNone(f["phone_seen"])
 
     def test_item_shape_and_ts(self):
         before = time.time()
@@ -1645,6 +1647,316 @@ class LoopbackDrainTests(ServerTestBase):
 
     def test_loopback_big_body_without_token_clean_401(self):
         self.check(False, 401)
+
+
+# ---------------------------------------------------------------------------
+# phone_seen and the {"ping": true} heartbeat (T-020, contract from T-018)
+# ---------------------------------------------------------------------------
+
+class PhoneSeenTests(ServerTestBase):
+    """phone_seen in GET /api/notifications and ping in POST /api/notify.
+
+    The store is swapped for one on a FakeClock (the contract's clock= hook),
+    so every update lands on a known value.
+    """
+
+    START = 1_800_000_000.0
+
+    def setUp(self):
+        super().setUp()
+        self.clk = FakeClock(self.START)
+        self.srv.store = server.NotificationStore(cap=50, dedupe_seconds=10,
+                                                  clock=self.clk)
+
+    def seen(self):
+        f = self.feed()
+        self.assertIn("phone_seen", f)
+        return f["phone_seen"]
+
+    def tick(self, by=5.0):
+        self.clk.t += by
+        return self.clk.t
+
+    def assert_seen(self, want):
+        got = self.seen()
+        self.assertIsInstance(got, float)
+        self.assertEqual(got, want)
+
+    # --- null at start -----------------------------------------------------
+
+    def test_null_at_start(self):
+        status, _, data = self.request("GET", "/api/notifications")
+        self.assertEqual(status, 200, data)
+        f = json.loads(data)
+        self.assertIn("phone_seen", f)
+        self.assertIsNone(f["phone_seen"])
+        # Reading the feed is not a sign of the phone.
+        self.assertIsNone(self.seen())
+
+    def test_real_clock_value_is_epoch_float(self):
+        # The default make_server store uses the wall clock.
+        srv = self.start_server("127.0.0.1", REAL_WEB_DIR)
+        port = srv.server_address[1]
+        before = time.time()
+        status, _, data = self.notify({"ping": True}, port=port)
+        after = time.time()
+        self.assertEqual(status, 200, data)
+        status, _, data = self.request(
+            "GET", "/api/notifications", port=port,
+            host="127.0.0.1:%d" % port)
+        self.assertEqual(status, 200, data)
+        seen = json.loads(data)["phone_seen"]
+        self.assertIsInstance(seen, float)
+        self.assertGreaterEqual(seen, before - 1)
+        self.assertLessEqual(seen, after + 1)
+
+    # --- updates on every valid-token notify --------------------------------
+
+    def test_updates_on_stored_notify_without_extra_seq(self):
+        t = self.tick()
+        r = self.notify_json({"app": "Chat", "title": "Hi", "body": "made up"})
+        self.assertIn("id", r)
+        self.assert_seen(t)
+        # Only the add bumped seq: 0 -> 1.
+        self.assertEqual(self.feed()["seq"], 1)
+
+    def test_updates_on_duplicate_without_bumping_seq(self):
+        obj = {"app": "Chat", "title": "Same", "body": "made up"}
+        self.notify_json(obj)
+        seq0 = self.feed()["seq"]
+        t = self.tick(1.0)  # inside the 10 s dedupe window
+        self.assertEqual(self.notify_json(obj),
+                         {"ok": True, "duplicate": True})
+        self.assert_seen(t)
+        self.assertEqual(self.feed()["seq"], seq0)
+
+    def test_updates_on_ignored_empty_without_bumping_seq(self):
+        t = self.tick()
+        self.assertEqual(self.notify_json({"app": "Sys", "title": " ",
+                                           "body": ""}),
+                         {"ok": True, "ignored": True})
+        self.assert_seen(t)
+        f = self.feed()
+        self.assertEqual(f["seq"], 0)
+        self.assertEqual(f["items"], [])
+
+    def test_updates_on_ping(self):
+        t = self.tick()
+        self.assertEqual(self.notify_json({"ping": True}),
+                         {"ok": True, "ping": True})
+        self.assert_seen(t)
+
+    def test_increases_across_each_kind(self):
+        obj = {"app": "Chat", "title": "Seq", "body": "made up"}
+        steps = [
+            ("stored", obj, "id"),
+            ("duplicate", obj, "duplicate"),
+            ("ignored", {"app": "Sys"}, "ignored"),
+            ("ping", {"ping": True}, "ping"),
+        ]
+        last = None
+        for name, body, key in steps:
+            with self.subTest(step=name):
+                t = self.tick(1.0)
+                self.assertIn(key, self.notify_json(body))
+                got = self.seen()
+                self.assertEqual(got, t)
+                if last is not None:
+                    self.assertGreater(got, last)
+                last = got
+
+    def test_query_token_ping_updates(self):
+        t = self.tick()
+        status, _, data = self.request(
+            "POST", "/api/notify?token=" + TOKEN, body={"ping": True},
+            headers={"Content-Type": "application/json"})
+        self.assertEqual(status, 200, data)
+        self.assertEqual(json.loads(data), {"ok": True, "ping": True})
+        self.assert_seen(t)
+
+    # --- no update on rejected requests ------------------------------------
+
+    def rejected_requests(self):
+        """(label, callable returning status, expected status)."""
+        ping = {"ping": True}
+        item = {"app": "A", "title": "t", "body": "b"}
+        big = json.dumps({"app": "A", "title": "big",
+                          "body": "x" * (16 * 1024)})
+        return [
+            ("missing token ping", lambda: self.notify(ping, token=None), 401),
+            ("missing token item", lambda: self.notify(item, token=None), 401),
+            ("wrong token ping", lambda: self.notify(ping, token="nope"), 401),
+            ("wrong token item", lambda: self.notify(item, token="nope"), 401),
+            ("empty token", lambda: self.notify(ping, token=""), 401),
+            ("wrong query token", lambda: self.request(
+                "POST", "/api/notify?token=nope", body=ping), 401),
+            ("bad json", lambda: self.notify(raw_body='{"ping": '), 400),
+            ("not json", lambda: self.notify(raw_body="ping"), 400),
+            ("json array", lambda: self.notify(raw_body="[true]"), 400),
+            ("too large", lambda: self.notify(raw_body=big), 413),
+            ("too large, bad token",
+             lambda: self.notify(raw_body=big, token="nope"), 401),
+        ]
+
+    def test_rejected_requests_leave_null(self):
+        for label, send, want in self.rejected_requests():
+            with self.subTest(case=label):
+                self.tick()
+                status, _, data = send()
+                self.assertEqual(status, want, data)
+                self.assertIsNone(self.seen())
+
+    def test_rejected_requests_leave_value_unchanged(self):
+        t0 = self.tick()
+        self.notify_json({"ping": True})
+        self.assert_seen(t0)
+        for label, send, want in self.rejected_requests():
+            with self.subTest(case=label):
+                self.tick()
+                status, _, data = send()
+                self.assertEqual(status, want, data)
+                self.assertEqual(self.seen(), t0)
+
+    def test_loopback_routes_do_not_update(self):
+        self.notify_json({"app": "A", "title": "x", "body": ""})
+        t0 = self.seen()
+        for method, path, body in (
+                ("GET", "/api/notifications", None),
+                ("POST", "/api/notifications/dismiss", {"id": 999}),
+                ("POST", "/api/notifications/clear", {"upto": 0})):
+            with self.subTest(method=method, path=path):
+                self.tick()
+                status, _, data = self.request(method, path, body=body)
+                self.assertEqual(status, 200, data)
+                self.assertEqual(self.seen(), t0)
+
+    # --- ping semantics ----------------------------------------------------
+
+    def test_ping_stores_nothing_and_keeps_seq(self):
+        reply = self.notify_json({"ping": True})
+        self.assertEqual(reply, {"ok": True, "ping": True})
+        f = self.feed()
+        self.assertEqual(f["items"], [])
+        self.assertEqual(f["seq"], 0)
+
+    def test_ping_with_items_present_keeps_seq_and_items(self):
+        self.notify_json({"app": "Chat", "title": "keep", "body": "made up"})
+        before = self.feed()
+        for _ in range(3):
+            self.tick()
+            self.assertEqual(self.notify_json({"ping": True}),
+                             {"ok": True, "ping": True})
+        after = self.feed()
+        self.assertEqual(after["seq"], before["seq"])
+        self.assertEqual(after["items"], before["items"])
+
+    def test_ping_ignores_other_fields(self):
+        reply = self.notify_json({"ping": True, "title": "x"})
+        self.assertEqual(reply, {"ok": True, "ping": True})
+        reply = self.notify_json({"ping": True, "app": "Chat",
+                                  "title": "made up", "body": "words"})
+        self.assertEqual(reply, {"ok": True, "ping": True})
+        f = self.feed()
+        self.assertEqual(f["items"], [])
+        self.assertEqual(f["seq"], 0)
+
+    def test_ping_does_not_seed_dedupe(self):
+        # A ping carrying fields must not leave a dedupe key behind, so the
+        # same text sent as a real notification right after is stored.
+        obj = {"app": "Chat", "title": "x", "body": "y"}
+        self.assertEqual(self.notify_json(dict(obj, ping=True)),
+                         {"ok": True, "ping": True})
+        self.tick(1.0)
+        r = self.notify_json(obj)
+        self.assertIn("id", r)
+        self.assertEqual([it["title"] for it in self.feed()["items"]], ["x"])
+
+    def test_only_json_true_is_a_ping(self):
+        # Each of these is a normal body: with a title it is stored.
+        for i, val in enumerate(("true", 1, 1.0, "yes", False, None, [True],
+                                 {"v": True})):
+            with self.subTest(ping=val):
+                seq0 = self.feed()["seq"]
+                t = self.tick()
+                title = "not a ping %d" % i
+                r = self.notify_json({"ping": val, "app": "B", "title": title})
+                self.assertNotIn("ping", r)
+                self.assertIsInstance(r.get("id"), int, r)
+                f = self.feed()
+                self.assertEqual(f["items"][0]["title"], title)
+                self.assertEqual(f["seq"], seq0 + 1)
+                # Still a valid-token post, so phone_seen moves.
+                self.assertEqual(f["phone_seen"], t)
+
+    def test_non_true_ping_alone_is_an_ignored_empty(self):
+        for val in ("true", 1, 1.0):
+            with self.subTest(ping=val):
+                t = self.tick()
+                r = self.notify_json({"ping": val})
+                self.assertEqual(r, {"ok": True, "ignored": True})
+                f = self.feed()
+                self.assertEqual(f["items"], [])
+                self.assertEqual(f["seq"], 0)
+                self.assertEqual(f["phone_seen"], t)
+
+
+class PhoneSeenLanTests(ServerTestBase):
+    """Ping and phone_seen from a real non-loopback client."""
+    bind = "0.0.0.0"
+
+    def setUp(self):
+        self.lan = lan_ipv4()
+        if not self.lan:
+            self.skipTest("no non-loopback IPv4 address on this machine")
+        super().setUp()
+        self.connect_addr = self.lan
+        self.clk = FakeClock(1_800_000_000.0)
+        self.srv.store = server.NotificationStore(cap=50, dedupe_seconds=10,
+                                                  clock=self.clk)
+
+    def loopback_feed(self):
+        status, _, data = self.request("GET", "/api/notifications",
+                                       addr="127.0.0.1")
+        self.assertEqual(status, 200, data)
+        return json.loads(data)
+
+    def test_lan_ping_works(self):
+        self.assertIsNone(self.loopback_feed()["phone_seen"])
+        self.clk.t += 5
+        status, _, data = self.notify({"ping": True},
+                                      host="%s:%d" % (self.lan, self.port))
+        self.assertEqual(status, 200, data)
+        self.assertEqual(json.loads(data), {"ok": True, "ping": True})
+        f = self.loopback_feed()
+        self.assertEqual(f["phone_seen"], self.clk.t)
+        self.assertEqual(f["items"], [])
+        self.assertEqual(f["seq"], 0)
+
+    def test_lan_ping_without_token_401_no_update(self):
+        status, _, _ = self.notify({"ping": True}, token=None)
+        self.assertEqual(status, 401)
+        status, _, _ = self.notify({"ping": True}, token="nope")
+        self.assertEqual(status, 401)
+        self.assertIsNone(self.loopback_feed()["phone_seen"])
+
+    def test_lan_get_403_does_not_update(self):
+        for host in ("127.0.0.1:%d" % self.port,
+                     "%s:%d" % (self.lan, self.port)):
+            with self.subTest(host=host, start="null"):
+                status, _, data = self.request("GET", "/api/notifications",
+                                               host=host)
+                self.assertEqual(status, 403, data)
+                self.assertIsNone(self.loopback_feed()["phone_seen"])
+        self.notify_json({"ping": True})
+        t0 = self.clk.t
+        for host in ("127.0.0.1:%d" % self.port,
+                     "%s:%d" % (self.lan, self.port)):
+            with self.subTest(host=host, start="set"):
+                self.clk.t += 5
+                status, _, data = self.request("GET", "/api/notifications",
+                                               host=host)
+                self.assertEqual(status, 403, data)
+                self.assertEqual(self.loopback_feed()["phone_seen"], t0)
 
 
 if __name__ == "__main__":
