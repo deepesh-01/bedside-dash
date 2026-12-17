@@ -22,8 +22,9 @@ Never commit tokens, real notification samples, LAN IPs or WiFi names.
 
 - Done, reviewed and pushed: T-000 to T-006, T-008, T-010 to T-013, T-015 to T-017 (latest
   6db0e9c). Suite: 82 tests at the last commit.
-- T-014 bulb offline indicator: reworked; the re-review was running at session end.
-  Uncommitted web/bulb.js and web/style.css.
+- T-014 bulb offline indicator: the re-review FAILED on one MAJOR (the sync retry chain keeps
+  polling while offline, about 56 a minute against about 10). The fix is in BACKLOG T-014.
+  The work is uncommitted in web/bulb.js and web/style.css.
 - T-018 and T-020 (phone_seen, ping and their tests): done and committed. Suite: 102 tests.
 - T-019 dashboard "phone last seen" line: todo, after T-014 is committed.
 - T-007 phone guide: drafted.
@@ -35,7 +36,7 @@ firewall prompt allowed.
 
 ## Next action
 
-Read session-logs/HANDOFF_2026-12-17.md, then close out T-014 and launch T-019.
+Read session-logs/HANDOFF_2026-12-17.md, then do the T-014 third pass (fix in BACKLOG), commit it, and launch T-019.
 
 ## Open questions for the user
 

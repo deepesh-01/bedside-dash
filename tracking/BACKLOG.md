@@ -391,7 +391,7 @@ Contract every task builds against: the "Interface contract" section of
   responding". Restart auto-scan, so the bulb is found again if it comes back or changes IP.
   When it answers again, return to normal with no leftover message. Requirement 5: bulb
   control must keep working.
-  Owner: screen-builder. State: in-review. Depends on: T-011.
+  Owner: screen-builder. State: in-progress. Depends on: T-011.
   Touches: `web/bulb.js`.
   Also, from the T-011 re-review:
   (a) Bounded power retry. When the follow-up getPilot shows a power state other than the one
@@ -468,6 +468,22 @@ Contract every task builds against: the "Interface contract" section of
   the grey dot. Bulb restored to on, sceneId 0, temp 3332, dimming 69.
 
 ## Milestone 3 — Phone and launch
+  Re-review 2026-12-17 (privacy-reviewer): FAIL, one MAJOR. The original blocker is fixed:
+  silent IPs go offline at 12-13 s, 4 of 4, recovery takes 1.5-1.8 s, and there were 0 false
+  offlines at 30% loss. Everything else passed (music gate, retries, failure messages, grey
+  dot, T-011 regressions, frozen music code identical to HEAD).
+  MAJOR (bulb.js about line 143): the sync retry chain never stops while offline. When a
+  getPilot times out after 1.5 s, the 300 ms retry timer (about line 144) fires while the
+  next sync is in flight, sets `syncAgain`, and about line 156 restarts sync at tries 0.
+  Neither path checks `offline`, so it runs until the bulb answers: about 56 getPilots a
+  minute against about 10 from recover() alone, all night for a bulb switched off at the
+  wall. FIX: when `offline` is set, skip the 300 ms retry and the syncAgain restart (unless
+  `unsure` still has a tap to judge); or skip arming the retry timer when a syncAgain is
+  already queued. Verify with the reviewer's soak harness
+  /private/tmp/claude-501/s/757133540835/scratchpad/rr014/h_soak.py (it may be gone): offline
+  rate about 10 getPilots a minute.
+  The rework-2 changes are UNCOMMITTED in web/bulb.js and web/style.css (`.dot.lost`). Keep
+  them; this fix goes on top.
 
 - **T-006** — Research the free Android forwarder that can POST JSON with a custom header,
   and pick one (candidates: MacroDroid, a dedicated notification-forwarder app, ntfy).
