@@ -92,10 +92,10 @@ Contract every task builds against: the "Interface contract" section of
   ceiling is now MAX_BODY + 4096; loopback keeps 1 MiB and the 15 s per-read timeout.
   load_token chmods the config dir to 0700 after makedirs. /api/cmd returns 400 unless ip is a
   non-empty str. Verified on port 8197 under `ulimit -n 256` with BEDSIDE_TOKEN=testtoken,
-  --no-caffeinate and a temp HOME. The flood held 270 drip-fed sockets from 192.168.0.109
+  --no-caffeinate and a temp HOME. The flood held 270 drip-fed sockets from <a LAN host>
   for 26 s, reconnecting every socket the server closed (162001 connects in total). During
   it, the loopback probe got `ok={'get': 81, 'cmd': 81} failures=0` with real getPilot
-  replies from the bulb at 192.168.0.119. Thread count peaked at 26 and fds at 50. After the
+  replies from the bulb at <bulb LAN IP>. Thread count peaked at 26 and fds at 50. After the
   flood, threads were back to 1 and a LAN notify with the token returned 200
   `{"ok": true, "id": 1}`. A single slow LAN client was closed at 10.01 s with headers never
   finished, and at 10.01 s with Content-Length 1 MiB (after the 413). A loopback slow client
@@ -294,7 +294,7 @@ Contract every task builds against: the "Interface contract" section of
   every 5 s while connected, skipped while music sync runs; one getPilot in flight at most (a
   request during one queues a single re-run); a generation counter drops a getPilot reply that
   was sent before a newer setPilot; dim/temp sliders held by the pointer are not overwritten.
-  Music loop untouched. Verified against the real bulb (192.168.0.119) through a scratch CDP
+  Music loop untouched. Verified against the real bulb (<bulb LAN IP>) through a scratch CDP
   harness with a direct getPilot after each step: off/on x3, Fireplace then power (bulb really
   off), on again, external off picked up by the periodic sync, dead-IP failure path reverts and
   shows the message, held slider kept, sync paused while musicOn, max 1 getPilot in flight.
@@ -319,7 +319,7 @@ Contract every task builds against: the "Interface contract" section of
   since it was sent. setPilots from cmd() also go out one at a time in tap order (a promise
   queue), because a quick off/on double tap during music once landed on the bulb in reverse.
   Power toggles from shownOn. cmdFast, the music loop and stopMusic are unchanged (diffed
-  against HEAD). Verified on the real bulb (192.168.0.119) via the reviewer's harnesses on port
+  against HEAD). Verified on the real bulb (<bulb LAN IP>) via the reviewer's harnesses on port
   18911: (a) lost reply to off during music, bulb off at 0.6 s and 3 s, 4 of 4 runs, twice,
   with 0 music packets sent after the tap; (b) lost reply when the command worked, 6 of 6
   alternating taps with no message ever set (MutationObserver on #msg); (c) tap plus sync()
@@ -423,7 +423,7 @@ Contract every task builds against: the "Interface contract" section of
   reports one; nothing but power while off or while music runs). Failure messages stay up
   at least 4 s before a routine sync may clear them. cmdFast, startMusic's loop and
   stopMusic are textually unchanged (diffed against HEAD). Verified on the real bulb
-  (192.168.0.119), port 18947, harnesses in scratchpad t014/: dead IP indicator at 12.9 s
+  (<bulb LAN IP>), port 18947, harnesses in scratchpad t014/: dead IP indicator at 12.9 s
   and 10.9 s (no music) and 7.8 s and 6.1 s (music); 0 music packets in 5 s while offline,
   15 per 2 s after recovery; recovery at the same IP (discovery stubbed) and through
   discovery both cleared the indicator with an empty #msg, and two taps afterwards matched
@@ -437,7 +437,7 @@ Contract every task builds against: the "Interface contract" section of
   Review 2026-12-17 (privacy-reviewer): FAIL. Blocker: a bulb that goes silent with 1.5 s
   timeouts (wall switch off, ARP still valid) never showed "Bulb not responding": the 300 ms
   retry landed while a syncAgain getPilot was in flight, the next chain restarted at tries 0,
-  and misses stayed at 1 (127.0.0.1 and 192.168.0.1, 0 of 4 runs offline in 45 s). Minor:
+  and misses stayed at 1 (127.0.0.1 and <router IP>, 0 of 4 runs offline in 45 s). Minor:
   offline dot is red like "no bulb yet"; it should be a dim grey. Observation: 1 of 5
   music double-tap runs showed ON at 3 s with bulbOn false and no message. Back to
   screen-builder.
@@ -453,11 +453,11 @@ Contract every task builds against: the "Interface contract" section of
   lost the unsure branch shows OFF with a message, so it cannot stay silently. Simulated
   with a dropped follow-up reply after a music double tap: 4 of 4 judged ON by 3 s, no
   message. Verified on the real bulb, port 18973, scratchpad t014r/: silent 127.0.0.1 and
-  192.168.0.1 without music offline at 10.8, 12.0, 12.2 and 12.2 s (4 of 4), recovered
-  after 1.8 s each; with music offline at 9.4 s (127.0.0.1) and 11.9 s (192.168.0.1), 0
+  <router IP> without music offline at 10.8, 12.0, 12.2 and 12.2 s (4 of 4), recovered
+  after 1.8 s each; with music offline at 9.4 s (127.0.0.1) and 11.9 s (<router IP>), 0
   music packets in 5 s offline, recovered through discovery after 5.6 s and 24.3 s (the
   server's /api/discover returned [] in 3 of 6 direct calls, so rounds come back empty),
-  15 packets per 2 s after recovery; .250 offline at 8.1, 10.9 and 12.7 s. h_dt 10 of 10
+  15 packets per 2 s after recovery; another dead LAN IP offline at 8.1, 10.9 and 12.7 s. h_dt 10 of 10
   PASS at 3 s and 7 s. t014/h_retry.py C1 4/4, C2 2/2, C3 3/3 PASS; D: dropped scene,
   speed and temp show "Bulb didn't answer.", refused speed shows "Bulb refused that." at
   0.2 s, and the applied-but-reply-lost scene and speed set no new message (the text seen
@@ -467,7 +467,6 @@ Contract every task builds against: the "Interface contract" section of
   true at 1280x800 and 1920x1080 while offline. Screenshot t014r/offline_state.png shows
   the grey dot. Bulb restored to on, sceneId 0, temp 3332, dimming 69.
 
-## Milestone 3 — Phone and launch
   Re-review 2026-12-17 (privacy-reviewer): FAIL, one MAJOR. The original blocker is fixed:
   silent IPs go offline at 12-13 s, 4 of 4, recovery takes 1.5-1.8 s, and there were 0 false
   offlines at 30% loss. Everything else passed (music gate, retries, failure messages, grey
@@ -484,6 +483,32 @@ Contract every task builds against: the "Interface contract" section of
   rate about 10 getPilots a minute.
   The rework-2 changes are UNCOMMITTED in web/bulb.js and web/style.css (`.dot.lost`). Keep
   them; this fix goes on top.
+  Rework 3 (2026-12-17, screen-builder): one line in web/bulb.js sync(), line 119:
+  `if (offline && !unsure) return;`. While offline, the 300 ms retry and the syncAgain
+  restart both re-enter sync() and now stop there, so recover() rounds are the only
+  getPilots; a tap made while offline still gets its bounded follow-up (unsure), then
+  settles. online() clears `offline` before its sync(), so recovery is unaffected. cmdFast,
+  startMusic and stopMusic byte-identical to HEAD; recover(), probe(), soon() and check()
+  identical to the rework-2 backup branch. Measured on the real bulb, port 18731, with the
+  reviewer's soak scenarios (copy in this run's scratchpad t014c/h_soak3.py), discovery
+  stubbed to [] after 2 s like a bulb off at the wall: silent 127.0.0.1 without music
+  offline at 12.9 s, then 16 getPilots in 90 s (10.7/min); with music offline at 11.1 s,
+  17 in 90 s (11.3/min), 0 music packets; every reply lost after 1.5 s (the reviewer's
+  56/min case) offline at 11.7 s, then 10 in 60 s. A power tap while offline showed OFF
+  with "Bulb didn't answer." and the rate went back to 11 in 60 s. Recovery through
+  discovery 3.8 s, same IP with music 3.8 s, same IP after the dead-reply case 4.1 s
+  (slower than rework 2's 1.5-1.8 s because recover() rounds alone now carry it), and two
+  taps after each recovery matched the bulb. 30% getPilot loss for 180 s: 0 offline flips,
+  max misses 3. Regressions: rv011/harness.py 18 PASS, 0 FAIL; t014/h_retry.py C1 4/4,
+  C2 2/2, C3 3/3 PASS, D messages as before; t014r/h_dt_drop.py 4 of 4 PASS at 3 s and 7 s.
+  0 JS exceptions and 0 console errors in every run; noScroll true at 1280x800. Bulb left
+  as found at the start of this run (on, sceneId 0, white). State stays in-progress.
+  Re-review 3 (2026-12-17): started twice and stopped by the orchestrator both times, at the
+  user's request (the bulb was being moved, then the user needed the light off). No verdict.
+  Restart it from scratch next session with the bulb free to switch. The rework-3 work is
+  uncommitted in web/bulb.js and web/style.css and backed up locally on wip/t014.
+
+## Milestone 3 — Phone and launch
 
 - **T-006** — Research the free Android forwarder that can POST JSON with a custom header,
   and pick one (candidates: MacroDroid, a dedicated notification-forwarder app, ntfy).
@@ -723,6 +748,33 @@ Contract every task builds against: the "Interface contract" section of
   Review 2026-12-17 (privacy-reviewer): PASS, no findings. 102 of 102 OK three times and once
   under CPU load, 0 skips; the c2 mutant re-run and 3 new mutants were all caught; the
   line-672 change matches the contract and is stricter. Committed with T-018.
+
+- **T-021** — Keyboard full screen (requested by the user 2026-12-17). Option+F toggles full
+  screen through the same path as the #fs button (enter if not full screen, exit if it is). Esc
+  returns to normal (browsers already do this for Fullscreen API mode; a keydown fallback calls
+  exitFullscreen when the page still gets the key). Match on `e.code === "KeyF"` with
+  `altKey`, since Option+F on macOS gives `e.key` "ƒ". Ignore it when Cmd, Ctrl or Shift is
+  also held, on auto-repeat, and when focus is in a field that types text: a textarea, a
+  contenteditable, or an input of type text, search, email, url, tel, password or number
+  (amended 2026-12-17 by the orchestrator: sliders, colour, select, checkbox, radio and
+  buttons do not block it, so it works after dragging a slider). Plain F does nothing. Known
+  limit: under run.sh the window is a Brave `--kiosk` window, which Fullscreen API exit does
+  not leave; only Cmd+Q does.
+  Owner: screen-builder. State: done. Depends on: nothing.
+  Touches: `web/shell.js` only.
+  Done when: Option+F enters and leaves full screen in a normal Brave window, Esc leaves it,
+  the #fs button label stays in sync, typing in a text field is unaffected, and plain F,
+  Cmd+F and Ctrl+F do nothing new.
+  Notes (2026-12-17, screen-builder): The #fs onclick body became toggleFullscreen(); the
+  button and a new document keydown listener both call it. preventDefault when handled.
+  Verified in headless Brave at 1280x800, 0 JS exceptions, noScroll true. Real CDP key events
+  entered and left real full screen with Option+F (also with focus on the #dim slider),
+  Escape left it, the #fs label stayed in sync, and plain F, Cmd+F and Ctrl+F did nothing.
+  33 synthetic-event checks with stubbed fullscreen functions passed (each modifier combo,
+  auto-repeat, every blocked and allowed input type, select, textarea, contenteditable, both
+  #fs click paths, label sync). Not tested in a windowed Brave or the run.sh kiosk window.
+  Review 2026-12-17 (privacy-reviewer): PASS. One MINOR on this entry's wording about select,
+  fixed above. 102 tests OK. Committed b3c2c05.
 
 - **T-009** — End-to-end check. Simulate the phone with a curl to the LAN IP, confirm the
   item renders on the dashboard, then do a real-phone test with the user.
