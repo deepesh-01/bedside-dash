@@ -15,6 +15,7 @@ import http.client
 import io
 import json
 import os
+import select
 import socket
 import sys
 import tempfile
@@ -416,6 +417,7 @@ class NotificationStoreTests(unittest.TestCase):
 
     def test_thread_safe_concurrent_adds(self):
         st = server.NotificationStore(cap=50)
+        seq0 = st.seq
         start = threading.Barrier(8)
 
         def worker(n):
@@ -431,7 +433,9 @@ class NotificationStoreTests(unittest.TestCase):
         snap = st.list()
         self.assertEqual(len(snap["items"]), 50)
         self.assertEqual(len({it["id"] for it in snap["items"]}), 50)
-        self.assertEqual(snap["seq"], 800)
+        # The contract only says seq goes up on every add, so 800 adds must
+        # raise it by at least 800; the exact value is not promised.
+        self.assertGreaterEqual(snap["seq"] - seq0, 800)
 
 
 # ---------------------------------------------------------------------------
@@ -1123,6 +1127,195 @@ class LanClientTests(ServerTestBase):
                 status, _, _ = self.request("GET", path)
                 self.assertEqual(status, 404)
         self.assertEqual(self.srv.store.list()["items"], [])
+
+
+# ---------------------------------------------------------------------------
+# LAN connection limits (T-010): cap, deadline, slot release.
+# The constants are shrunk by patching the module attributes; server.py reads
+# LAN_MAX_CONNS and LAN_DEADLINE at call time, so the patch takes effect.
+# ---------------------------------------------------------------------------
+
+def _is_closed_now(s):
+    """Read whatever is ready on s. True if the peer closed or reset it."""
+    try:
+        data = s.recv(65536)
+    except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+        return True
+    except socket.timeout:
+        return False
+    except OSError:
+        return True
+    return data == b""
+
+
+def wait_for_closes(socks, timeout):
+    """Watch socks for up to timeout seconds. Returns {index: seconds from
+    the call until the server closed that socket}."""
+    t0 = time.monotonic()
+    end = t0 + timeout
+    closed = {}
+    while len(closed) < len(socks):
+        left = end - time.monotonic()
+        if left <= 0:
+            break
+        live = [s for i, s in enumerate(socks) if i not in closed]
+        ready, _, _ = select.select(live, [], [], left)
+        for s in ready:
+            if _is_closed_now(s):
+                closed[socks.index(s)] = time.monotonic() - t0
+    return closed
+
+
+class LanLimitTests(ServerTestBase):
+    bind = "0.0.0.0"
+    CAP = 3
+    DEADLINE = 30.0  # long by default so only the cap closes anything
+
+    def setUp(self):
+        self.lan = lan_ipv4()
+        if not self.lan:
+            self.skipTest("no non-loopback IPv4 address on this machine")
+        # Patch before the server starts; the cleanup that undoes it runs
+        # after the server is stopped (cleanups are LIFO).
+        for name, value in (("LAN_MAX_CONNS", self.CAP),
+                            ("LAN_DEADLINE", self.DEADLINE)):
+            p = mock.patch.object(server, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        super().setUp()
+        self.connect_addr = self.lan
+
+    def lan_sock(self):
+        s = socket.create_connection((self.lan, self.port), timeout=5)
+        self.addCleanup(s.close)
+        return s
+
+    def notify_request(self, title):
+        body = json.dumps({"app": "Phone", "title": title,
+                           "body": "made up"}).encode()
+        head = ("POST /api/notify HTTP/1.1\r\n"
+                "Host: %s:%d\r\n"
+                "X-Bedside-Token: %s\r\n"
+                "Content-Type: application/json\r\n"
+                "Content-Length: %d\r\n"
+                "Connection: close\r\n\r\n"
+                % (self.lan, self.port, TOKEN, len(body)))
+        return head.encode() + body
+
+    @staticmethod
+    def read_status(s):
+        """Read to EOF and return the HTTP status, or None if the server
+        closed or reset without answering."""
+        chunks = []
+        try:
+            while True:
+                c = s.recv(65536)
+                if not c:
+                    break
+                chunks.append(c)
+        except (OSError, socket.timeout):
+            pass
+        data = b"".join(chunks)
+        if not data.startswith(b"HTTP/"):
+            return None
+        return int(data.split(b" ", 2)[1])
+
+    def test_over_cap_lan_closed_while_loopback_answers(self):
+        socks = [self.lan_sock() for _ in range(self.CAP + 2)]
+        closed = wait_for_closes(socks, 1.0)
+        self.assertEqual(sorted(closed), [self.CAP, self.CAP + 1],
+                         "expected exactly the 2 over-cap LAN connections "
+                         "to be closed by the server; closed=%r" % closed)
+        # The cap slots are all held, yet loopback is not counted.
+        status, _, data = self.request("GET", "/api/notifications",
+                                       addr="127.0.0.1")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(json.loads(data)["items"], [])
+        # The held LAN connections are still open after the loopback request.
+        still = wait_for_closes(socks[:self.CAP], 0.2)
+        self.assertEqual(still, {})
+
+    def test_slow_lan_connection_cut_at_deadline(self):
+        deadline = 1.5
+        give_up = deadline + 3.0  # far below the 15 s per-read timeout
+        with mock.patch.object(server, "LAN_DEADLINE", deadline):
+            s = self.lan_sock()
+            t0 = time.monotonic()
+            s.sendall(b"GET /api/notifications HTTP/1.1\r\n"
+                      b"Host: 127.0.0.1\r\nX-Drip: ")
+            # Drip one byte every 0.25 s, so a per-read timeout never fires;
+            # only a wall-clock deadline can end this connection.
+            closed_at = None
+            while time.monotonic() - t0 < give_up:
+                ready, _, _ = select.select([s], [], [], 0.25)
+                if ready and _is_closed_now(s):
+                    closed_at = time.monotonic() - t0
+                    break
+                try:
+                    s.send(b"a")
+                except OSError:
+                    closed_at = time.monotonic() - t0
+                    break
+        self.assertIsNotNone(closed_at,
+                             "slow LAN connection still open after %.1f s"
+                             % give_up)
+        self.assertGreaterEqual(closed_at, deadline - 0.3)
+        self.assertLessEqual(closed_at, deadline + 1.5)
+
+    def fresh_round(self, tag):
+        """Hold CAP fresh LAN connections at once, then POST on each.
+        Returns (statuses, titles)."""
+        socks = [self.lan_sock() for _ in range(self.CAP)]
+        titles = ["%s-%d-%s" % (tag, i, uuid.uuid4().hex[:8])
+                  for i in range(self.CAP)]
+        for s, t in zip(socks, titles):
+            try:
+                s.sendall(self.notify_request(t))
+            except OSError:
+                pass
+        statuses = [self.read_status(s) for s in socks]
+        for s in socks:
+            s.close()
+        return statuses, titles
+
+    def assert_round_served(self, tag):
+        # Slot release happens just after the client sees the close, so give
+        # the server a short, bounded moment. A leaked slot never frees, so
+        # this cannot hide a leak.
+        end = time.monotonic() + 3.0
+        while True:
+            statuses, titles = self.fresh_round(tag)
+            if statuses == [200] * self.CAP or time.monotonic() > end:
+                break
+            time.sleep(0.1)
+        self.assertEqual(statuses, [200] * self.CAP,
+                         "fresh LAN connections refused after a flood")
+        stored = {it["title"] for it in self.srv.store.list()["items"]}
+        for t in titles:
+            self.assertIn(t, stored)
+
+    def test_no_leaked_slots_after_flood(self):
+        with mock.patch.object(server, "LAN_DEADLINE", 1.0):
+            # Flood 1: partial headers, the cap slots get cut at the
+            # deadline and the extras are refused.
+            flood = [self.lan_sock() for _ in range(self.CAP + 2)]
+            for s in flood:
+                try:
+                    s.sendall(b"POST /api/notify HTTP/1.1\r\nHost: x\r\n")
+                except OSError:
+                    pass
+            closed = wait_for_closes(flood, 3.0)
+            self.assertEqual(len(closed), self.CAP + 2,
+                             "flood connections not all closed: %r" % closed)
+            for s in flood:
+                s.close()
+            # Flood 2: idle connections the client drops itself.
+            for _ in range(self.CAP + 2):
+                self.lan_sock().close()
+            # Every slot must be free again: CAP concurrent connections are
+            # accepted and served, twice over (served connections release too).
+            self.assert_round_served("a")
+            self.assert_round_served("b")
 
 
 if __name__ == "__main__":

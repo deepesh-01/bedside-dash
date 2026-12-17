@@ -157,7 +157,7 @@ Contract every task builds against: the "Interface contract" section of
   over-cap LAN connections are closed while loopback still answers, a slow LAN connection is
   cut at the deadline, and slots are released (fresh LAN connections are accepted after a
   flood). Keep it fast (shrink the cap and deadline through module constants in the test).
-  Owner: test-runner. State: in-review. Depends on: T-002, T-003.
+  Owner: test-runner. State: done. Depends on: T-002, T-003.
   Touches: `tests/test_server.py`.
   Also: relax `assertEqual(snap["seq"], 800)` (test_server.py, about line 434) to assert that
   seq increased, because the contract only says seq goes up.
@@ -178,6 +178,9 @@ Contract every task builds against: the "Interface contract" section of
   LAN_DRAIN and LOCAL_DRAIN are not covered by these tests.
 
 ## Milestone 2 — Dashboard
+  Verified 2026-12-17 by privacy-reviewer: pass (66 tests; stable across 6 sequential runs and 18
+  runs under CPU load; 4 independent mutants caught). The minor on the untested LAN_DRAIN cap
+  moved to T-016.
 
 - **T-004** — Dashboard layout. A large clock header, a feed region as the main surface
   (about two thirds of the width), and a side panel holding the bulb status, power,
@@ -419,6 +422,15 @@ Contract every task builds against: the "Interface contract" section of
   Touches: `run.sh`.
   Done when: each case is reproduced before and fixed after, and the cold start and clean
   exit still pass.
+
+- **T-016** — Tests for clear `upto` (T-013) and the LAN drain cap. A LAN POST with a
+  Content-Length well above `LAN_DRAIN` gets 401 or 413, and the server closes without reading
+  much more than `LAN_DRAIN`. Clear with `upto` keeps newer items, with and without `app`, and
+  clear without `upto` is unchanged.
+  Owner: test-runner. State: todo. Depends on: T-013.
+  Touches: `tests/test_server.py`.
+  Done when: the suite passes, and the new tests fail against mutants without `upto` handling
+  and without the LAN drain cap.
 
 - **T-009** — End-to-end check. Simulate the phone with a curl to the LAN IP, confirm the
   item renders on the dashboard, then do a real-phone test with the user.
