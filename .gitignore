@@ -1,0 +1,9 @@
+.DS_Store
+.env
+*.log
+node_modules/
+__pycache__/
+.venv/
+.claude/settings.local.json
+token
+*.token

@@ -1,0 +1,133 @@
+# Architecture
+
+STATUS: DRAFTED 2026-12-17 (nothing built yet; every section below is the plan the build follows)
+
+Source of scope: [[01-requirements]]. Decisions: [[ADR-001-browser-runtime]],
+[[ADR-002-code-home-and-layout]], [[ADR-003-lan-exposure-model]].
+
+---
+
+## Shape in one paragraph
+
+One Python process on the M1 Mac, using only the standard library. It does three things. It
+relays bulb commands from the page to the WiZ bulb over UDP, which is the existing
+`~/wiz/wiz_control.py` behaviour. It accepts notifications that an Android forwarder app
+POSTs over home WiFi and keeps the last 50 in memory. It serves a full-screen dashboard page
+from static files in `web/`. That page polls the server for notifications and shows them as
+the main surface, with a clock, and keeps the bulb controls and music visualizer in a side
+panel. Nothing is written to disk except the ingest token.
+
+## Components
+
+- **server.py** owns HTTP routing, the bulb UDP bridge, the notification store, the access
+  rules, the token, and caffeinate. It depends on the Python 3.9 stdlib only. Owner:
+  `feed-server`.
+- **web/** is the dashboard page, split into plain files with no build step:
+  - `index.html` holds the layout skeleton: clock, feed region, side panel.
+  - `style.css` holds the dark, high-contrast, no-scroll layout.
+  - `shell.js` holds the clock, Screen Wake Lock and the full-screen toggle.
+  - `bulb.js` holds scan, controls, presets, scenes (the scene list moves here from Python),
+    music sync and the visualizer.
+  - `feed.js` polls, groups by app, dismisses and clears.
+  Owner: `screen-builder`.
+- **run.sh** starts the server and opens Brave as a chromeless full-screen app window with
+  its own profile. Owner: `feed-server`.
+- **tests/** holds stdlib `unittest` tests against server.py. Owner: `test-runner`.
+- **Android forwarder app** is external and swappable. It turns each phone notification into
+  a JSON POST. The choice comes from T-006 and the setup lives in `docs/05-phone-setup.md`.
+
+## Interface contract (server.py and web/)
+
+Base URL for the page: `http://127.0.0.1:8099`. All JSON.
+
+Loopback-only routes. These return 403 unless the client IP is `127.0.0.1` or `::1` and
+the Host header's hostname is `127.0.0.1` or `localhost`:
+- `GET /` serves `web/index.html`.
+- `GET /web/<name>` serves a file from `web/`. Only `.html .css .js .svg .png .ico` are
+  served, with no subdirectories and no `..`. Anything else returns 404.
+- `GET /api/discover` returns a list of bulbs. The shape is unchanged from wiz_control.py.
+- `POST /api/cmd` takes `{ip, params, method?, fast?}` and returns the bulb reply. Unchanged.
+- `GET /api/notifications` returns `{"seq": int, "items": [ {id, app, title, body, ts} ]}`.
+  Items are newest first, 50 at most. `ts` is epoch seconds as a float. `seq` goes up on
+  every add, dismiss or clear, so the page re-renders only when `seq` changes.
+- `POST /api/notifications/dismiss` takes `{"id": int}` and returns `{"ok": true}`. An
+  unknown id is not an error.
+- `POST /api/notifications/clear` takes `{}` to clear everything or `{"app": "..."}` to clear
+  one app's group. It returns `{"ok": true}`.
+
+LAN route. Any client may call it, and it needs the token:
+- `POST /api/notify`. The token goes in the header `X-Bedside-Token: <token>` or the query
+  string `?token=<token>`. The page compares it with `hmac.compare_digest`. The body is
+  `{"app": str, "title": str, "body": str}`; missing fields become `""` and extra fields
+  are ignored. Values are truncated to 64, 200 and 1000 characters. A request larger than
+  16 KiB returns 413. Bad JSON returns 400 and a bad or missing token returns 401. If the
+  same (app, title, body) arrives again within 10 seconds, it is not stored again: the
+  reply is `{"ok": true, "duplicate": true}`. Otherwise the reply is `{"ok": true, "id": n}`.
+- Any other method or route returns 404 to non-loopback clients.
+
+Testability hooks, which the tests rely on:
+- `is_local(client_ip, host_header) -> bool` is a pure function.
+- `make_server(bind, port, token, web_dir) -> ThreadingHTTPServer` builds the server without
+  starting caffeinate or printing anything. `main()` does those.
+- `NotificationStore(cap=50, dedupe_seconds=10)` is a class with `add`, `list`, `dismiss`,
+  `clear` and `seq`. It is thread-safe under one `threading.Lock`.
+
+## Data flow
+
+1. The Android forwarder fires on a phone notification and POSTs JSON to
+   `http://<mac-lan-ip>:8099/api/notify` with the token.
+2. server.py checks the token and size, normalises and truncates the fields, de-duplicates,
+   and adds the item to `NotificationStore`. The oldest item falls off past 50, and `seq`
+   goes up.
+3. `feed.js` polls `GET /api/notifications` every 1.5 seconds. When `seq` changes, it
+   groups the items by `app` and renders them using `textContent` only.
+4. When Deepesh dismisses something, `feed.js` POSTs dismiss or clear, `seq` goes up, and
+   the next poll re-renders.
+5. The bulb path is unchanged: `bulb.js` POSTs to `/api/cmd`, and server.py sends UDP to
+   bulb port 38899.
+
+## Storage
+
+- Notifications live in process memory only: at most 50 items, lost on restart, never logged
+  and never written to disk.
+- The ingest token comes from the environment variable `BEDSIDE_TOKEN`, or else from
+  `~/.config/bedside-dash/token` (mode 0600). If neither exists, the token is created on
+  first run with `secrets.token_urlsafe(24)`. It must survive restarts so the phone config
+  keeps working. The token is not notification content.
+- `run.sh` gives Brave its own profile at `~/.config/bedside-dash/browser-profile`, so the mic
+  permission and app-window flags persist without touching the main Brave profile.
+
+## External services
+
+None. There are no network calls off the LAN. The forwarder app runs on the phone and talks
+only to the Mac's LAN IP.
+
+## Failure modes
+
+- **The phone can't reach the Mac.** This happens if the phone is on a different SSID or
+  band, if the macOS firewall blocks incoming python3 connections, or if the Mac's LAN IP
+  changes. The feed just stays empty and the bulb half is unaffected. The fixes are to allow
+  python3 in the firewall prompt and to give the Mac a DHCP reservation. The server prints
+  its ingest URL at startup.
+- **The bulb is offline.** Auto-scan keeps retrying and the feed is unaffected.
+- **The browser drops full screen or the wake lock.** caffeinate run by server.py keeps the
+  Mac awake while the server runs, and the run.sh app window reopens full screen.
+
+## Security notes
+
+- Notification text is untrusted: anyone can send Deepesh a message. The page never uses
+  `innerHTML` with item fields.
+- The server never prints, logs or forwards notification fields.
+- The token travels as plain HTTP on the home LAN, so a device on the same WiFi could sniff
+  it. That is accepted for the prototype (see [[ADR-003-lan-exposure-model]]).
+
+## Deliberately deferred
+
+- Native Mac shell (a WKWebView wrapper). Decide this when we need a menu bar app, lock
+  screen display, or starting before login.
+- Starting at boot (LaunchAgent). Decide this after v1 has worked end-to-end for a few days.
+- A "phone last seen" indicator. Decide this if a silent feed turns out to be confusing in
+  real use.
+- Server push (SSE) instead of polling. Decide this only if 1.5-second polling is too slow
+  or too busy.
+- TLS or stronger ingest auth. Decide this if the Mac ever leaves the trusted home LAN.
