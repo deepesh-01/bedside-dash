@@ -20,9 +20,11 @@ Never commit tokens, real notification samples, LAN IPs or WiFi names.
 
 ## In flight
 
-- T-001 done (reviewed, committed 964991e). T-006 done (MacroDroid).
-- T-002 notification backend (feed-server), running.
-- T-004 dashboard layout (screen-builder), running in parallel. The two touch separate files.
+- Done and committed: T-001 (964991e), T-004 (dd7ccd7), T-006.
+- T-002 backend: built; privacy-reviewer review running. server.py is uncommitted until it
+  passes.
+- T-005 feed UI (screen-builder) and T-003 tests (test-runner): running in parallel.
+- T-007 phone guide: drafted in docs/05-phone-setup.md.
 
 ## Blocked
 
@@ -30,8 +32,8 @@ Nothing.
 
 ## Next action
 
-Review T-002 and T-004, then run T-003 (tests) and T-008 (run.sh) in parallel with T-005
-(feed UI). Then T-007 (phone guide) and T-009 (real-phone end-to-end).
+Review T-002, T-003 and T-005. Then T-008 (run.sh), then T-009 (real-phone test with the
+user).
 
 ## Open questions for the user
 

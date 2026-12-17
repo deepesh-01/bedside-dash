@@ -1,0 +1,1129 @@
+"""Tests for server.py, written against the "Interface contract" in
+docs/02-architecture.md (task T-003).
+
+Run from the project root:
+
+    python3 -m unittest discover -s tests -v
+
+Every server is built with server.make_server(...) on port 0 and torn down in
+cleanup. Nothing here touches ~/.config/bedside-dash; anything written goes to a
+temp dir. All notification content is made up.
+"""
+import contextlib
+import hmac
+import http.client
+import io
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import uuid
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+import server  # noqa: E402
+
+TOKEN = "testtoken"
+REAL_WEB_DIR = os.path.join(ROOT, "web")
+NO_HOST = object()  # sentinel: send no Host header at all
+_DEFAULT = object()
+
+_TMP = None
+_TOKEN_PATCH = None
+
+
+def setUpModule():
+    # Belt and braces: if anything ever called load_token(), it would write to
+    # a temp dir, never to ~/.config/bedside-dash.
+    global _TMP, _TOKEN_PATCH
+    _TMP = tempfile.TemporaryDirectory(prefix="bedside-test-")
+    _TOKEN_PATCH = mock.patch.object(
+        server, "TOKEN_PATH", os.path.join(_TMP.name, "cfg", "token"))
+    _TOKEN_PATCH.start()
+
+
+def tearDownModule():
+    _TOKEN_PATCH.stop()
+    _TMP.cleanup()
+
+
+def lan_ipv4():
+    """This machine's non-loopback IPv4 address, or None.
+
+    UDP connect() sends no packet; it only asks the kernel which source address
+    it would use for that route.
+    """
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.0.2.1", 9))  # TEST-NET-1, never actually contacted
+        ip = s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
+    if not ip or ip.startswith("127.") or ip.startswith("0."):
+        return None
+    return ip
+
+
+@contextlib.contextmanager
+def capture_all_output(tmpdir):
+    """Capture everything written to stdout/stderr, at the Python level
+    (sys.stdout / sys.stderr swapped out) and at the file-descriptor level
+    (fds 1 and 2 pointed at temp files). Yields a dict filled on exit with
+    'stdout' and 'stderr' strings.
+    """
+    result = {}
+    py_out, py_err = io.StringIO(), io.StringIO()
+    for s in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__):
+        try:
+            s.flush()
+        except Exception:
+            pass
+    saved = {fd: os.dup(fd) for fd in (1, 2)}
+    files = {fd: tempfile.TemporaryFile(dir=tmpdir) for fd in (1, 2)}
+    for fd, f in files.items():
+        os.dup2(f.fileno(), fd)
+    try:
+        with contextlib.redirect_stdout(py_out), \
+                contextlib.redirect_stderr(py_err), \
+                mock.patch.object(sys, "__stderr__", py_err), \
+                mock.patch.object(sys, "__stdout__", py_out):
+            yield result
+    finally:
+        for s in (sys.stdout, sys.stderr):
+            try:
+                s.flush()
+            except Exception:
+                pass
+        for fd in (1, 2):
+            os.dup2(saved[fd], fd)
+            os.close(saved[fd])
+        raw = {}
+        for fd, f in files.items():
+            f.seek(0)
+            raw[fd] = f.read().decode("utf-8", "replace")
+            f.close()
+        result["stdout"] = py_out.getvalue() + raw[1]
+        result["stderr"] = py_err.getvalue() + raw[2]
+
+
+class ServerTestBase(unittest.TestCase):
+    """Starts a fresh server per test so the store is always empty."""
+
+    bind = "127.0.0.1"
+    web_dir = REAL_WEB_DIR
+    connect_addr = "127.0.0.1"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="bedside-test-")
+        self.addCleanup(self.tmp.cleanup)
+        self.srv = self.start_server(self.bind, self.web_dir)
+
+    def start_server(self, bind, web_dir):
+        srv = server.make_server(bind, 0, TOKEN, web_dir)
+        t = threading.Thread(target=srv.serve_forever,
+                             kwargs={"poll_interval": 0.05}, daemon=True)
+        t.start()
+
+        def stop():
+            srv.shutdown()
+            srv.server_close()
+            t.join(5)
+        self.addCleanup(stop)
+        return srv
+
+    @property
+    def port(self):
+        return self.srv.server_address[1]
+
+    def request(self, method, path, body=None, headers=None, host=_DEFAULT,
+                addr=None, port=None):
+        """Send one request with full control over the Host header.
+
+        host=_DEFAULT sends "127.0.0.1:<port>"; host=NO_HOST sends none.
+        Returns (status, headers dict lowercased, body bytes).
+        """
+        addr = addr or self.connect_addr
+        port = port or self.port
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        conn = http.client.HTTPConnection(addr, port, timeout=10)
+        try:
+            conn.putrequest(method, path, skip_host=True,
+                            skip_accept_encoding=True)
+            if host is _DEFAULT:
+                conn.putheader("Host", "127.0.0.1:%d" % port)
+            elif host is not NO_HOST:
+                conn.putheader("Host", host)
+            for k, v in (headers or {}).items():
+                conn.putheader(k, v)
+            if body is not None:
+                conn.putheader("Content-Length", str(len(body)))
+            elif method in ("POST", "PUT", "PATCH"):
+                conn.putheader("Content-Length", "0")
+            conn.endheaders(body)
+            resp = conn.getresponse()
+            data = resp.read()
+            hdrs = {k.lower(): v for k, v in resp.getheaders()}
+            return resp.status, hdrs, data
+        finally:
+            conn.close()
+
+    def raw(self, data, addr=None, port=None):
+        """Send raw bytes, half-close, and return whatever comes back."""
+        s = socket.create_connection((addr or self.connect_addr,
+                                      port or self.port), timeout=10)
+        try:
+            s.sendall(data)
+            try:
+                s.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+            chunks = []
+            while True:
+                try:
+                    c = s.recv(65536)
+                except (socket.timeout, OSError):
+                    break
+                if not c:
+                    break
+                chunks.append(c)
+            return b"".join(chunks)
+        finally:
+            s.close()
+
+    def notify(self, obj=None, token=TOKEN, raw_body=None, **kw):
+        headers = {"Content-Type": "application/json"}
+        if token is not None:
+            headers["X-Bedside-Token"] = token
+        body = raw_body if raw_body is not None else json.dumps(obj or {})
+        return self.request("POST", "/api/notify", body=body, headers=headers,
+                            **kw)
+
+    def notify_json(self, obj, **kw):
+        status, _, data = self.notify(obj, **kw)
+        self.assertEqual(status, 200, data)
+        return json.loads(data)
+
+    def feed(self):
+        status, _, data = self.request("GET", "/api/notifications")
+        self.assertEqual(status, 200, data)
+        return json.loads(data)
+
+
+# ---------------------------------------------------------------------------
+# is_local: pure function truth table
+# ---------------------------------------------------------------------------
+
+class IsLocalTruthTable(unittest.TestCase):
+
+    LOCAL = [
+        ("127.0.0.1", "127.0.0.1"),
+        ("127.0.0.1", "127.0.0.1:8099"),
+        ("127.0.0.1", "localhost"),
+        ("127.0.0.1", "localhost:8099"),
+        ("::1", "127.0.0.1:8099"),
+        ("::1", "localhost"),
+        ("::ffff:127.0.0.1", "127.0.0.1:8099"),
+        ("::ffff:127.0.0.1", "localhost"),
+    ]
+
+    NOT_LOCAL = [
+        # LAN / non-loopback client IPs, even with a loopback Host.
+        ("192.168.1.23", "127.0.0.1:8099"),
+        ("192.168.1.23", "localhost"),
+        ("10.0.0.7", "127.0.0.1"),
+        ("172.16.4.2", "localhost:8099"),
+        ("::ffff:192.168.1.23", "127.0.0.1"),
+        ("fe80::1", "localhost"),
+        ("0.0.0.0", "127.0.0.1"),
+        # Contract names only 127.0.0.1 and ::1 as loopback client IPs.
+        ("127.0.0.2", "127.0.0.1"),
+        # Loopback client, but a foreign or malformed Host (DNS rebinding).
+        ("127.0.0.1", "evil.com"),
+        ("127.0.0.1", "evil.com:8099"),
+        ("127.0.0.1", "127.0.0.1@evil.com"),
+        ("127.0.0.1", "127.0.0.1.evil.com"),
+        ("127.0.0.1", "localhost.evil.com"),
+        ("127.0.0.1", "evil-localhost"),
+        ("::1", "evil.com"),
+        # [::1] is refused: the server binds IPv4 only.
+        ("127.0.0.1", "[::1]"),
+        ("127.0.0.1", "[::1]:8099"),
+        ("::1", "[::1]:8099"),
+        # Missing Host is refused.
+        ("127.0.0.1", None),
+        ("127.0.0.1", ""),
+        ("::1", None),
+        # LAN client with a foreign Host.
+        ("192.168.1.23", "evil.com"),
+        ("192.168.1.23", None),
+    ]
+
+    def test_local_pairs(self):
+        for ip, host in self.LOCAL:
+            with self.subTest(ip=ip, host=host):
+                self.assertIs(server.is_local(ip, host), True)
+
+    def test_not_local_pairs(self):
+        for ip, host in self.NOT_LOCAL:
+            with self.subTest(ip=ip, host=host):
+                self.assertIs(server.is_local(ip, host), False)
+
+    def test_is_pure(self):
+        # Same inputs, same answer, no state carried between calls.
+        for _ in range(3):
+            self.assertTrue(server.is_local("127.0.0.1", "localhost"))
+            self.assertFalse(server.is_local("127.0.0.1", "evil.com"))
+            self.assertFalse(server.is_local("192.168.1.23", "localhost"))
+
+
+# ---------------------------------------------------------------------------
+# NotificationStore, used directly
+# ---------------------------------------------------------------------------
+
+class FakeClock:
+    def __init__(self, t=1_800_000_000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+class NotificationStoreTests(unittest.TestCase):
+
+    def test_defaults_match_contract(self):
+        st = server.NotificationStore()
+        for i in range(60):
+            st.add("App", "t%d" % i, "b")
+        self.assertEqual(len(st.list()["items"]), 50)
+
+    def test_add_returns_distinct_int_ids_and_list_shape(self):
+        st = server.NotificationStore()
+        a = st.add("Chat", "Hello", "first made-up body")
+        b = st.add("Chat", "Hello", "second made-up body")
+        self.assertIsInstance(a, int)
+        self.assertIsInstance(b, int)
+        self.assertNotEqual(a, b)
+        snap = st.list()
+        self.assertEqual(set(snap), {"seq", "items"})
+        self.assertIsInstance(snap["seq"], int)
+        for it in snap["items"]:
+            self.assertEqual(set(it), {"id", "app", "title", "body", "ts"})
+            self.assertIsInstance(it["ts"], float)
+
+    def test_cap_of_50_drops_oldest_newest_first(self):
+        st = server.NotificationStore(cap=50, dedupe_seconds=10)
+        ids = [st.add("App", "n%d" % i, "body") for i in range(1, 56)]
+        items = st.list()["items"]
+        self.assertEqual(len(items), 50)
+        self.assertEqual([it["title"] for it in items],
+                         ["n%d" % i for i in range(55, 5, -1)])
+        self.assertEqual([it["id"] for it in items], list(reversed(ids[5:])))
+        kept = {it["id"] for it in items}
+        for old in ids[:5]:
+            self.assertNotIn(old, kept)
+
+    def test_custom_cap(self):
+        st = server.NotificationStore(cap=3)
+        for i in range(5):
+            st.add("A", "t%d" % i, "")
+        self.assertEqual([it["title"] for it in st.list()["items"]],
+                         ["t4", "t3", "t2"])
+
+    def test_dedupe_within_10_seconds(self):
+        clk = FakeClock()
+        st = server.NotificationStore(cap=50, dedupe_seconds=10, clock=clk)
+        first = st.add("Mail", "Subject", "Body text")
+        self.assertIsNotNone(first)
+        clk.t += 9.5
+        self.assertIsNone(st.add("Mail", "Subject", "Body text"))
+        self.assertEqual(len(st.list()["items"]), 1)
+        # A different triple is never a duplicate.
+        self.assertIsNotNone(st.add("Mail", "Subject", "Other body"))
+        self.assertIsNotNone(st.add("Other", "Subject", "Body text"))
+        self.assertIsNotNone(st.add("Mail", "Other", "Body text"))
+
+    def test_dedupe_expires_after_10_seconds(self):
+        clk = FakeClock()
+        st = server.NotificationStore(cap=50, dedupe_seconds=10, clock=clk)
+        a = st.add("Mail", "Subject", "Body text")
+        clk.t += 10.5
+        b = st.add("Mail", "Subject", "Body text")
+        self.assertIsNotNone(b)
+        self.assertNotEqual(a, b)
+        self.assertEqual(len(st.list()["items"]), 2)
+
+    def test_ts_comes_from_clock_as_float(self):
+        clk = FakeClock(1_800_000_123.25)
+        st = server.NotificationStore(clock=clk)
+        st.add("A", "t", "b")
+        self.assertEqual(st.list()["items"][0]["ts"], 1_800_000_123.25)
+
+    def test_seq_goes_up_on_add_dismiss_clear(self):
+        st = server.NotificationStore()
+        s0 = st.seq
+        a = st.add("A", "one", "")
+        s1 = st.seq
+        self.assertGreater(s1, s0)
+        st.add("B", "two", "")
+        s2 = st.seq
+        self.assertGreater(s2, s1)
+        st.dismiss(a)
+        s3 = st.seq
+        self.assertGreater(s3, s2)
+        st.dismiss(987654)  # unknown id
+        s4 = st.seq
+        self.assertGreater(s4, s3)
+        st.clear("B")
+        s5 = st.seq
+        self.assertGreater(s5, s4)
+        st.clear()
+        s6 = st.seq
+        self.assertGreater(s6, s5)
+        self.assertEqual(st.list()["seq"], s6)
+
+    def test_dismiss_known_and_unknown(self):
+        st = server.NotificationStore()
+        a = st.add("A", "one", "")
+        b = st.add("A", "two", "")
+        st.dismiss(a)
+        self.assertEqual([it["id"] for it in st.list()["items"]], [b])
+        st.dismiss(424242)  # must not raise
+        self.assertEqual([it["id"] for it in st.list()["items"]], [b])
+
+    def test_clear_all_and_by_app(self):
+        st = server.NotificationStore()
+        st.add("Chat", "c1", "")
+        st.add("Mail", "m1", "")
+        st.add("Chat", "c2", "")
+        st.clear("Chat")
+        self.assertEqual([it["title"] for it in st.list()["items"]], ["m1"])
+        st.clear("NoSuchApp")
+        self.assertEqual([it["title"] for it in st.list()["items"]], ["m1"])
+        st.clear()
+        self.assertEqual(st.list()["items"], [])
+
+    def test_thread_safe_concurrent_adds(self):
+        st = server.NotificationStore(cap=50)
+        start = threading.Barrier(8)
+
+        def worker(n):
+            start.wait()
+            for i in range(100):
+                st.add("T%d" % n, "t%d" % i, "")
+
+        ts = [threading.Thread(target=worker, args=(n,)) for n in range(8)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(30)
+        snap = st.list()
+        self.assertEqual(len(snap["items"]), 50)
+        self.assertEqual(len({it["id"] for it in snap["items"]}), 50)
+        self.assertEqual(snap["seq"], 800)
+
+
+# ---------------------------------------------------------------------------
+# make_server
+# ---------------------------------------------------------------------------
+
+class MakeServerTests(unittest.TestCase):
+
+    def test_make_server_prints_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            with capture_all_output(d) as out:
+                srv = server.make_server("127.0.0.1", 0, TOKEN, REAL_WEB_DIR)
+                srv.server_close()
+        self.assertEqual(out["stdout"], "")
+        self.assertEqual(out["stderr"], "")
+
+
+# ---------------------------------------------------------------------------
+# POST /api/notify: token, sizes, parsing, truncation, dedupe, ignore
+# ---------------------------------------------------------------------------
+
+class NotifyAuthTests(ServerTestBase):
+
+    def test_header_token_accepted(self):
+        r = self.notify_json({"app": "Chat", "title": "Hi", "body": "made up"})
+        self.assertEqual(set(r), {"ok", "id"})
+        self.assertIs(r["ok"], True)
+        self.assertIsInstance(r["id"], int)
+
+    def test_query_token_accepted(self):
+        status, _, data = self.request(
+            "POST", "/api/notify?token=" + TOKEN,
+            body={"app": "Chat", "title": "Query", "body": "made up"})
+        self.assertEqual(status, 200, data)
+        self.assertIsInstance(json.loads(data)["id"], int)
+
+    def test_missing_token_401(self):
+        status, _, _ = self.notify({"title": "x", "body": "y"}, token=None)
+        self.assertEqual(status, 401)
+        self.assertEqual(self.feed()["items"], [])
+
+    def test_wrong_token_401(self):
+        for bad in ("wrong", "testtoke", "testtoken2", "TESTTOKEN", " "):
+            with self.subTest(token=bad):
+                status, _, _ = self.notify({"title": "x", "body": "y"},
+                                           token=bad)
+                self.assertEqual(status, 401)
+        status, _, _ = self.request("POST", "/api/notify?token=wrong",
+                                    body={"title": "x", "body": "y"})
+        self.assertEqual(status, 401)
+        self.assertEqual(self.feed()["items"], [])
+
+    def test_empty_token_401(self):
+        status, _, _ = self.notify({"title": "x", "body": "y"}, token="")
+        self.assertEqual(status, 401)
+        status, _, _ = self.request("POST", "/api/notify?token=",
+                                    body={"title": "x", "body": "y"})
+        self.assertEqual(status, 401)
+
+    def test_non_ascii_token_header_is_401_not_500(self):
+        for bad in (b"t\xc3\xb6k\xc3\xa9n", b"\xff\xfe\xfd", b"testtoken\xe9"):
+            with self.subTest(token=bad):
+                status, _, data = self.notify({"title": "x", "body": "y"},
+                                              token=bad)
+                self.assertEqual(status, 401, data)
+
+    def test_non_ascii_token_query_is_401_not_500(self):
+        for q in ("%C3%A9", "%FF", "testtoken%E9"):
+            with self.subTest(query=q):
+                status, _, data = self.request(
+                    "POST", "/api/notify?token=" + q,
+                    body={"title": "x", "body": "y"})
+                self.assertEqual(status, 401, data)
+
+    def test_compare_digest_used_for_token(self):
+        real = hmac.compare_digest
+        # server does `import hmac` and calls hmac.compare_digest, so patch
+        # the attribute on the module object server sees.
+        self.assertIs(server.hmac, hmac)
+        with mock.patch.object(server.hmac, "compare_digest",
+                               wraps=real) as spy:
+            status, _, _ = self.notify({"title": "ok", "body": "b"})
+            self.assertEqual(status, 200)
+            self.assertTrue(spy.called, "compare_digest not called on a "
+                                        "correct token")
+            spy.reset_mock()
+            status, _, _ = self.notify({"title": "ok2", "body": "b"},
+                                       token="wrongtoken")
+            self.assertEqual(status, 401)
+            self.assertTrue(spy.called, "compare_digest not called on a "
+                                        "wrong token")
+            spy.reset_mock()
+            status, _, _ = self.request("POST", "/api/notify?token=" + TOKEN,
+                                        body={"title": "ok3", "body": "b"})
+            self.assertEqual(status, 200)
+            self.assertTrue(spy.called, "compare_digest not called on a "
+                                        "query-string token")
+
+    def test_token_decides_via_compare_digest(self):
+        # If compare_digest says no, a correct token must still be refused:
+        # proves the decision is made by compare_digest, not by ==.
+        with mock.patch.object(server.hmac, "compare_digest",
+                               return_value=False):
+            status, _, _ = self.notify({"title": "x", "body": "y"})
+        self.assertEqual(status, 401)
+
+    def test_notify_works_from_any_host_header(self):
+        # The LAN route needs only the token; Host is irrelevant.
+        for host in ("evil.com", "192.168.1.23:8099", NO_HOST):
+            with self.subTest(host=host):
+                status, _, data = self.notify(
+                    {"app": "A", "title": "host %r" % (host,), "body": "b"},
+                    host=host)
+                self.assertEqual(status, 200, data)
+
+
+class NotifyBodyTests(ServerTestBase):
+
+    def test_bad_json_400(self):
+        for raw in ('{"title": ', "not json", "", "{'title': 'x'}",
+                    b"\xff\xfe\x00garbage"):
+            with self.subTest(raw=raw):
+                status, _, _ = self.notify(raw_body=raw)
+                self.assertEqual(status, 400)
+        self.assertEqual(self.feed()["items"], [])
+
+    def test_413_above_16_kib(self):
+        filler = "x" * (16 * 1024)
+        body = json.dumps({"app": "A", "title": "big", "body": filler})
+        self.assertGreater(len(body.encode()), 16 * 1024)
+        status, _, _ = self.notify(raw_body=body)
+        self.assertEqual(status, 413)
+        self.assertEqual(self.feed()["items"], [])
+
+    def test_413_one_byte_over(self):
+        base = json.dumps({"app": "A", "title": "edge", "body": ""})
+        pad = 16 * 1024 + 1 - len(base)
+        body = json.dumps({"app": "A", "title": "edge", "body": "y" * pad})
+        self.assertEqual(len(body.encode()), 16 * 1024 + 1)
+        status, _, _ = self.notify(raw_body=body)
+        self.assertEqual(status, 413)
+
+    def test_exactly_16_kib_accepted(self):
+        base = json.dumps({"app": "A", "title": "edge", "body": ""})
+        pad = 16 * 1024 - len(base)
+        body = json.dumps({"app": "A", "title": "edge", "body": "y" * pad})
+        self.assertEqual(len(body.encode()), 16 * 1024)
+        status, _, data = self.notify(raw_body=body)
+        self.assertEqual(status, 200, data)
+
+    def test_truncation_64_200_1000(self):
+        self.notify_json({"app": "a" * 100, "title": "t" * 300,
+                          "body": "b" * 2000})
+        it = self.feed()["items"][0]
+        self.assertEqual(it["app"], "a" * 64)
+        self.assertEqual(it["title"], "t" * 200)
+        self.assertEqual(it["body"], "b" * 1000)
+
+    def test_truncation_counts_characters_not_bytes(self):
+        self.notify_json({"app": "é" * 100, "title": "中" * 300,
+                          "body": "ü" * 2000})
+        it = self.feed()["items"][0]
+        self.assertEqual(it["app"], "é" * 64)
+        self.assertEqual(it["title"], "中" * 200)
+        self.assertEqual(it["body"], "ü" * 1000)
+
+    def test_values_at_limit_unchanged(self):
+        self.notify_json({"app": "a" * 64, "title": "t" * 200,
+                          "body": "b" * 1000})
+        it = self.feed()["items"][0]
+        self.assertEqual((len(it["app"]), len(it["title"]), len(it["body"])),
+                         (64, 200, 1000))
+
+    def test_missing_fields_become_empty_and_extra_ignored(self):
+        self.notify_json({"title": "Only a title", "extra": "ignored",
+                          "priority": 5})
+        it = self.feed()["items"][0]
+        self.assertEqual(set(it), {"id", "app", "title", "body", "ts"})
+        self.assertEqual(it["app"], "")
+        self.assertEqual(it["title"], "Only a title")
+        self.assertEqual(it["body"], "")
+
+    def test_empty_item_ignored(self):
+        for obj in ({"app": "Sys", "title": "", "body": ""},
+                    {"app": "Sys", "title": "   ", "body": "\n\t "},
+                    {"app": "Sys"},
+                    {}):
+            with self.subTest(obj=obj):
+                seq0 = self.feed()["seq"]
+                r = self.notify_json(obj)
+                self.assertEqual(r, {"ok": True, "ignored": True})
+                f = self.feed()
+                self.assertEqual(f["items"], [])
+                self.assertEqual(f["seq"], seq0)
+
+    def test_title_only_or_body_only_is_stored(self):
+        self.assertIn("id", self.notify_json({"app": "A", "title": "T"}))
+        self.assertIn("id", self.notify_json({"app": "A", "body": "B"}))
+        self.assertEqual(len(self.feed()["items"]), 2)
+
+    def test_duplicate_within_10s(self):
+        obj = {"app": "Chat", "title": "Same", "body": "same made-up text"}
+        first = self.notify_json(obj)
+        self.assertIn("id", first)
+        second = self.notify_json(obj)
+        self.assertEqual(second, {"ok": True, "duplicate": True})
+        self.assertEqual(len(self.feed()["items"]), 1)
+        third = self.notify_json(dict(obj, body="different made-up text"))
+        self.assertIn("id", third)
+        self.assertEqual(len(self.feed()["items"]), 2)
+
+    def test_dedupe_window_via_server_store_clock(self):
+        clk = FakeClock()
+        self.srv.store = server.NotificationStore(cap=50, dedupe_seconds=10,
+                                                  clock=clk)
+        obj = {"app": "Chat", "title": "Later", "body": "again"}
+        self.assertIn("id", self.notify_json(obj))
+        clk.t += 9
+        self.assertEqual(self.notify_json(obj),
+                         {"ok": True, "duplicate": True})
+        clk.t += 2  # 11 s after the first
+        self.assertIn("id", self.notify_json(obj))
+        self.assertEqual(len(self.feed()["items"]), 2)
+
+
+# ---------------------------------------------------------------------------
+# Loopback feed routes
+# ---------------------------------------------------------------------------
+
+class FeedRouteTests(ServerTestBase):
+
+    def test_empty_feed_shape(self):
+        f = self.feed()
+        self.assertEqual(set(f), {"seq", "items"})
+        self.assertIsInstance(f["seq"], int)
+        self.assertEqual(f["items"], [])
+
+    def test_item_shape_and_ts(self):
+        before = time.time()
+        r = self.notify_json({"app": "Chat", "title": "Shape", "body": "b"})
+        after = time.time()
+        it = self.feed()["items"][0]
+        self.assertEqual(set(it), {"id", "app", "title", "body", "ts"})
+        self.assertEqual(it["id"], r["id"])
+        self.assertIsInstance(it["ts"], float)
+        self.assertGreaterEqual(it["ts"], before - 1)
+        self.assertLessEqual(it["ts"], after + 1)
+
+    def test_cap_50_newest_first_over_http(self):
+        for i in range(1, 56):
+            self.notify_json({"app": "Bulk", "title": "n%d" % i, "body": ""})
+        items = self.feed()["items"]
+        self.assertEqual(len(items), 50)
+        self.assertEqual([it["title"] for it in items],
+                         ["n%d" % i for i in range(55, 5, -1)])
+        ids = [it["id"] for it in items]
+        self.assertEqual(ids, sorted(ids, reverse=True))
+
+    def test_seq_increments_over_http(self):
+        s0 = self.feed()["seq"]
+        a = self.notify_json({"app": "A", "title": "one", "body": ""})["id"]
+        s1 = self.feed()["seq"]
+        self.assertGreater(s1, s0)
+        self.notify_json({"app": "B", "title": "two", "body": ""})
+        s2 = self.feed()["seq"]
+        self.assertGreater(s2, s1)
+        self.assertEqual(self.request("POST", "/api/notifications/dismiss",
+                                      body={"id": a})[0], 200)
+        s3 = self.feed()["seq"]
+        self.assertGreater(s3, s2)
+        self.assertEqual(self.request("POST", "/api/notifications/dismiss",
+                                      body={"id": 99999})[0], 200)
+        s4 = self.feed()["seq"]
+        self.assertGreater(s4, s3)
+        self.assertEqual(self.request("POST", "/api/notifications/clear",
+                                      body={"app": "B"})[0], 200)
+        s5 = self.feed()["seq"]
+        self.assertGreater(s5, s4)
+        self.assertEqual(self.request("POST", "/api/notifications/clear",
+                                      body={})[0], 200)
+        s6 = self.feed()["seq"]
+        self.assertGreater(s6, s5)
+        # A read does not move seq.
+        self.assertEqual(self.feed()["seq"], s6)
+
+    def test_dismiss_known_id(self):
+        a = self.notify_json({"app": "A", "title": "keep", "body": ""})["id"]
+        b = self.notify_json({"app": "A", "title": "drop", "body": ""})["id"]
+        status, _, data = self.request("POST", "/api/notifications/dismiss",
+                                       body={"id": b})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data), {"ok": True})
+        self.assertEqual([it["id"] for it in self.feed()["items"]], [a])
+
+    def test_dismiss_unknown_id_is_not_an_error(self):
+        self.notify_json({"app": "A", "title": "stay", "body": ""})
+        status, _, data = self.request("POST", "/api/notifications/dismiss",
+                                       body={"id": 123456})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data), {"ok": True})
+        self.assertEqual(len(self.feed()["items"]), 1)
+
+    def test_clear_all(self):
+        for app in ("Chat", "Mail", "Chat"):
+            self.notify_json({"app": app, "title": app + str(time.time()),
+                              "body": ""})
+        status, _, data = self.request("POST", "/api/notifications/clear",
+                                       body={})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data), {"ok": True})
+        self.assertEqual(self.feed()["items"], [])
+
+    def test_clear_by_app(self):
+        self.notify_json({"app": "Chat", "title": "c1", "body": ""})
+        self.notify_json({"app": "Mail", "title": "m1", "body": ""})
+        self.notify_json({"app": "Chat", "title": "c2", "body": ""})
+        status, _, data = self.request("POST", "/api/notifications/clear",
+                                       body={"app": "Chat"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data), {"ok": True})
+        items = self.feed()["items"]
+        self.assertEqual([(it["app"], it["title"]) for it in items],
+                         [("Mail", "m1")])
+
+
+# ---------------------------------------------------------------------------
+# Access rules over HTTP from loopback
+# ---------------------------------------------------------------------------
+
+class LoopbackAccessTests(ServerTestBase):
+
+    ROUTES = [
+        ("GET", "/", None),
+        ("GET", "/web/style.css", None),
+        ("GET", "/api/notifications", None),
+        ("POST", "/api/notifications/dismiss", {"id": 1}),
+        ("POST", "/api/notifications/clear", {}),
+    ]
+
+    def test_loopback_hosts_allowed(self):
+        for host in ("127.0.0.1", "127.0.0.1:%d" % self.port, "localhost",
+                     "localhost:%d" % self.port):
+            with self.subTest(host=host):
+                status, _, _ = self.request("GET", "/api/notifications",
+                                            host=host)
+                self.assertEqual(status, 200)
+
+    def test_bad_hosts_get_403_on_loopback_routes(self):
+        self.notify_json({"app": "A", "title": "guarded", "body": ""})
+        for host in ("evil.com", "evil.com:%d" % self.port, "[::1]",
+                     "[::1]:%d" % self.port, "127.0.0.1@evil.com",
+                     "localhost.evil.com", NO_HOST):
+            for method, path, body in self.ROUTES:
+                with self.subTest(host=host, method=method, path=path):
+                    status, _, data = self.request(method, path, body=body,
+                                                   host=host)
+                    self.assertEqual(status, 403, data)
+        # Nothing was dismissed or cleared by the refused calls.
+        self.assertEqual(len(self.feed()["items"]), 1)
+
+    def test_other_methods_have_no_side_effects(self):
+        """HEAD, PUT, OPTIONS, DELETE, PATCH and a made-up method.
+
+        On loopback the contract fixes no status for these; they must not be
+        200, must not be a 5xx, and must not change the store.
+        """
+        self.notify_json({"app": "A", "title": "survivor", "body": "b"})
+        before = self.feed()
+        token_hdr = {"X-Bedside-Token": TOKEN}
+        targets = [
+            ("/api/notify", {"app": "A", "title": "sneak", "body": "b"},
+             token_hdr),
+            ("/api/notifications/clear", {}, {}),
+            ("/api/notifications/dismiss", {"id": before["items"][0]["id"]},
+             {}),
+            ("/api/notifications", None, {}),
+            ("/api/cmd", {"ip": "192.0.2.1", "params": {}}, {}),
+        ]
+        for method in ("HEAD", "PUT", "OPTIONS", "DELETE", "PATCH", "FOO"):
+            for path, body, hdrs in targets:
+                with self.subTest(method=method, path=path):
+                    status, _, data = self.request(method, path, body=body,
+                                                   headers=hdrs)
+                    self.assertNotEqual(status, 200)
+                    self.assertLess(status, 500, data)
+                    self.assertNotIn(b"Traceback", data)
+        after = self.feed()
+        self.assertEqual(after, before)
+
+    def test_get_on_post_routes_is_not_a_side_effect(self):
+        self.notify_json({"app": "A", "title": "x", "body": ""})
+        before = self.feed()
+        for path in ("/api/notifications/clear", "/api/notifications/dismiss",
+                     "/api/notify?token=" + TOKEN):
+            with self.subTest(path=path):
+                status, _, _ = self.request("GET", path)
+                self.assertNotEqual(status, 200)
+                self.assertLess(status, 500)
+        self.assertEqual(self.feed(), before)
+
+
+# ---------------------------------------------------------------------------
+# Static files
+# ---------------------------------------------------------------------------
+
+class StaticTests(ServerTestBase):
+
+    def test_root_and_assets_served(self):
+        status, hdrs, data = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        with open(os.path.join(REAL_WEB_DIR, "index.html"), "rb") as f:
+            self.assertEqual(data, f.read())
+        for name in sorted(os.listdir(REAL_WEB_DIR)):
+            ext = os.path.splitext(name)[1]
+            if ext not in (".html", ".css", ".js", ".svg", ".png", ".ico"):
+                continue
+            with self.subTest(name=name):
+                status, _, data = self.request("GET", "/web/" + name)
+                self.assertEqual(status, 200)
+                with open(os.path.join(REAL_WEB_DIR, name), "rb") as f:
+                    self.assertEqual(data, f.read())
+
+    def test_traversal_to_server_py_is_404(self):
+        with open(os.path.join(ROOT, "server.py"), "rb") as f:
+            src_marker = b"def make_server"
+            self.assertIn(src_marker, f.read())
+        for path in ("/web/../server.py",
+                     "/web/%2e%2e/server.py",
+                     "/web/%2E%2E/server.py",
+                     "/web/%2e%2e%2fserver.py",
+                     "/web/..%2fserver.py",
+                     "/web/..%2Fserver.py",
+                     "/web/%252e%252e%252fserver.py",
+                     "/web/..\\server.py",
+                     "/web/....//server.py",
+                     "/web//server.py",
+                     "/web/./../server.py",
+                     "/web/../../../../etc/passwd",
+                     "/web//etc/passwd",
+                     "/web/%2fetc%2fpasswd",
+                     "/../server.py",
+                     "/server.py"):
+            with self.subTest(path=path):
+                status, _, data = self.request("GET", path)
+                self.assertEqual(status, 404, data[:200])
+                self.assertNotIn(src_marker, data)
+                self.assertNotIn(b"root:", data)
+
+
+class StaticTempDirTests(ServerTestBase):
+    """A temp web dir with a servable-extension file just outside it, so a
+    traversal can't hide behind the .py extension filter."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="bedside-web-")
+        self.addCleanup(self.tmp.cleanup)
+        self.webdir = os.path.join(self.tmp.name, "web")
+        os.mkdir(self.webdir)
+        os.mkdir(os.path.join(self.webdir, "sub"))
+        with open(os.path.join(self.webdir, "ok.js"), "w") as f:
+            f.write("// ok-inside\n")
+        with open(os.path.join(self.webdir, "index.html"), "w") as f:
+            f.write("<p>index-inside</p>\n")
+        with open(os.path.join(self.webdir, "sub", "nested.js"), "w") as f:
+            f.write("// nested-inside\n")
+        with open(os.path.join(self.webdir, "notes.txt"), "w") as f:
+            f.write("txt-inside\n")
+        with open(os.path.join(self.webdir, "app.py"), "w") as f:
+            f.write("print('py-inside')\n")
+        with open(os.path.join(self.tmp.name, "secret.js"), "w") as f:
+            f.write("// SECRET-OUTSIDE\n")
+        self.srv = self.start_server("127.0.0.1", self.webdir)
+
+    def test_inside_file_served(self):
+        status, _, data = self.request("GET", "/web/ok.js")
+        self.assertEqual(status, 200)
+        self.assertEqual(data, b"// ok-inside\n")
+
+    def test_traversal_with_allowed_extension_404(self):
+        for path in ("/web/../secret.js",
+                     "/web/%2e%2e/secret.js",
+                     "/web/%2e%2e%2fsecret.js",
+                     "/web/..%2fsecret.js",
+                     "/web/%2E%2E%2Fsecret.js",
+                     "/web/sub/../../secret.js",
+                     "/web/sub/%2e%2e/%2e%2e/secret.js"):
+            with self.subTest(path=path):
+                status, _, data = self.request("GET", path)
+                self.assertEqual(status, 404)
+                self.assertNotIn(b"SECRET-OUTSIDE", data)
+
+    def test_subdirectory_404(self):
+        for path in ("/web/sub/nested.js", "/web/sub%2fnested.js",
+                     "/web/sub/"):
+            with self.subTest(path=path):
+                status, _, data = self.request("GET", path)
+                self.assertEqual(status, 404)
+                self.assertNotIn(b"nested-inside", data)
+
+    def test_disallowed_extension_404(self):
+        for path in ("/web/notes.txt", "/web/app.py", "/web/missing.js",
+                     "/web/"):
+            with self.subTest(path=path):
+                status, _, _ = self.request("GET", path)
+                self.assertEqual(status, 404)
+
+
+# ---------------------------------------------------------------------------
+# Nothing reaches stdout or stderr
+# ---------------------------------------------------------------------------
+
+class NoOutputTests(ServerTestBase):
+
+    def _exercise(self, marker):
+        """Fire every kind of request that carries the marker. Returns the
+        statuses seen, for sanity checks after capture ends."""
+        seen = {}
+        valid = {"app": "App-" + marker, "title": "Title " + marker,
+                 "body": "Body " + marker}
+        seen["valid"] = self.notify(valid)[0]
+        seen["dup"] = self.notify(valid)[0]
+        seen["bad_json"] = self.notify(raw_body='{"title": "%s' % marker)[0]
+        seen["bad_utf8"] = self.notify(
+            raw_body=b"\xff\xfe" + marker.encode() + b"\xc3")[0]
+        seen["not_object"] = self.notify(raw_body=json.dumps([marker]))[0]
+        seen["deep"] = self.notify(
+            raw_body="[" * 7000 + json.dumps(marker) + "]" * 7000)[0]
+        seen["too_big"] = self.notify(
+            {"title": marker, "body": marker * 2000})[0]
+        seen["no_token"] = self.notify(valid, token=None)[0]
+        seen["bad_token"] = self.notify(valid, token=marker)[0]
+        seen["query"] = self.request(
+            "POST", "/api/notify?token=wrong&x=" + marker, body=valid)[0]
+        seen["path404"] = self.request("GET", "/" + marker)[0]
+        seen["host403"] = self.request("GET", "/api/notifications",
+                                       host=marker + ".evil.com")[0]
+        seen["dismiss_bad"] = self.request(
+            "POST", "/api/notifications/dismiss", body={"id": marker})[0]
+        seen["clear_bad"] = self.request(
+            "POST", "/api/notifications/clear", body={"app": [marker]})[0]
+        seen["clear_json"] = self.request(
+            "POST", "/api/notifications/clear", body='{"app": "%s' % marker)[0]
+        seen["put"] = self.request("PUT", "/api/notify", body=valid,
+                                   headers={"X-Bedside-Token": TOKEN})[0]
+        # Raw, malformed requests.
+        port = self.port
+        self.raw(("%s garbage line\r\n\r\n" % marker).encode())
+        self.raw(("POST /api/notify HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n"
+                  "X-Bedside-Token: %s\r\nContent-Length: -5\r\n\r\n%s"
+                  % (port, TOKEN, marker)).encode())
+        self.raw(("POST /api/notify HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n"
+                  "X-Bedside-Token: %s\r\nContent-Length: abc\r\n\r\n%s"
+                  % (port, TOKEN, marker)).encode())
+        self.raw(("POST /api/notify HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n"
+                  "X-Bedside-Token: %s\r\nContent-Length: 5000\r\n\r\n"
+                  '{"title": "%s"' % (port, TOKEN, marker)).encode())
+        self.raw(("GET /api/notifications HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n"
+                  "X-%s: %s\r\n" % (port, marker, "v" * 70000)).encode())
+        return seen
+
+    def test_marker_never_on_stdout_or_stderr(self):
+        marker = "ZQXMARK" + uuid.uuid4().hex
+        with capture_all_output(self.tmp.name) as out:
+            seen = self._exercise(marker)
+            time.sleep(0.3)  # let handler threads finish
+        # Sanity: the valid post really was stored (so the marker was live).
+        self.assertEqual(seen["valid"], 200)
+        titles = [it["title"] for it in self.feed()["items"]]
+        self.assertIn("Title " + marker, titles)
+        self.assertNotIn(marker, out["stdout"])
+        self.assertNotIn(marker, out["stderr"])
+        self.assertNotIn("Traceback", out["stderr"])
+        self.assertEqual(out["stdout"], "")
+        self.assertEqual(out["stderr"], "")
+
+    def test_handler_exception_writes_no_traceback(self):
+        marker = "ZQXBOOM" + uuid.uuid4().hex
+
+        class BoomStore:
+            seq = 0
+
+            def _boom(self, *a, **k):
+                raise RuntimeError("store failed on " + marker)
+            add = list = dismiss = clear = _boom
+
+        def boom_discover(*a, **k):
+            raise RuntimeError("discover failed on " + marker)
+
+        statuses = {}
+        with capture_all_output(self.tmp.name) as out:
+            self.srv.store = BoomStore()
+            statuses["notify"] = self.notify(
+                {"app": marker, "title": marker, "body": marker})[0]
+            statuses["list"] = self.request("GET", "/api/notifications")[0]
+            statuses["dismiss"] = self.request(
+                "POST", "/api/notifications/dismiss", body={"id": 1})[0]
+            statuses["clear"] = self.request(
+                "POST", "/api/notifications/clear", body={"app": marker})[0]
+            with mock.patch.object(server, "discover", boom_discover):
+                statuses["discover"] = self.request("GET", "/api/discover")[0]
+            # An exception that escapes the handler entirely reaches the
+            # server's handle_error hook.
+            with mock.patch.object(server.Handler, "parse_request",
+                                   side_effect=RuntimeError(
+                                       "parse failed on " + marker)):
+                try:
+                    self.request("GET", "/api/notifications")
+                except (http.client.HTTPException, OSError):
+                    pass
+            time.sleep(0.3)
+        for k, v in statuses.items():
+            with self.subTest(route=k):
+                self.assertNotEqual(v, 200)
+        self.assertNotIn(marker, out["stdout"])
+        self.assertNotIn(marker, out["stderr"])
+        self.assertNotIn("Traceback", out["stderr"])
+        self.assertNotIn("Traceback", out["stdout"])
+        self.assertEqual(out["stderr"], "")
+
+
+# ---------------------------------------------------------------------------
+# Optional: a real non-loopback client, via this machine's LAN IP
+# ---------------------------------------------------------------------------
+
+class LanClientTests(ServerTestBase):
+    bind = "0.0.0.0"
+
+    def setUp(self):
+        self.lan = lan_ipv4()
+        if not self.lan:
+            self.skipTest("no non-loopback IPv4 address on this machine")
+        super().setUp()
+        self.connect_addr = self.lan
+
+    def test_client_ip_is_really_not_loopback(self):
+        # Guard against a false pass: the server must see the LAN IP.
+        seen = []
+        orig = server.is_local
+
+        def spy(ip, host):
+            seen.append(ip)
+            return orig(ip, host)
+        with mock.patch.object(server, "is_local", spy):
+            self.request("GET", "/api/notifications")
+        self.assertTrue(seen)
+        self.assertNotIn(seen[0], ("127.0.0.1", "::1", "::ffff:127.0.0.1"))
+
+    def test_lan_get_notifications_403(self):
+        for host in ("127.0.0.1:%d" % self.port, "localhost",
+                     "%s:%d" % (self.lan, self.port)):
+            with self.subTest(host=host):
+                status, _, data = self.request("GET", "/api/notifications",
+                                               host=host)
+                self.assertEqual(status, 403, data)
+
+    def test_lan_other_loopback_routes_403(self):
+        host = "127.0.0.1:%d" % self.port
+        for method, path, body in LoopbackAccessTests.ROUTES:
+            with self.subTest(method=method, path=path):
+                status, _, _ = self.request(method, path, body=body, host=host)
+                self.assertEqual(status, 403)
+
+    def test_lan_notify_with_token_200(self):
+        status, _, data = self.notify(
+            {"app": "Phone", "title": "From LAN", "body": "made up"},
+            host="%s:%d" % (self.lan, self.port))
+        self.assertEqual(status, 200, data)
+        self.assertIsInstance(json.loads(data)["id"], int)
+        items = self.srv.store.list()["items"]
+        self.assertEqual([it["title"] for it in items], ["From LAN"])
+
+    def test_lan_notify_without_token_401(self):
+        status, _, _ = self.notify({"title": "x", "body": "y"}, token=None)
+        self.assertEqual(status, 401)
+        self.assertEqual(self.srv.store.list()["items"], [])
+
+    def test_lan_other_methods_and_routes_404(self):
+        hdrs = {"X-Bedside-Token": TOKEN}
+        body = {"app": "A", "title": "sneak", "body": "b"}
+        for method in ("HEAD", "PUT", "OPTIONS", "DELETE", "PATCH", "FOO"):
+            for path in ("/api/notify", "/api/notifications",
+                         "/api/notifications/clear", "/"):
+                with self.subTest(method=method, path=path):
+                    status, _, _ = self.request(method, path, body=body,
+                                                headers=hdrs)
+                    self.assertEqual(status, 404)
+        for path in ("/api/notify", "/no/such/route", "/api/nothing"):
+            with self.subTest(method="GET", path=path):
+                status, _, _ = self.request("GET", path)
+                self.assertEqual(status, 404)
+        self.assertEqual(self.srv.store.list()["items"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

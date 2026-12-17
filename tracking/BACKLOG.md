@@ -40,7 +40,7 @@ Contract every task builds against: the "Interface contract" section of
 - **T-002** — LAN exposure and the notification backend. Bind 0.0.0.0, add the `is_local`
   guard, token bootstrap, `NotificationStore`, `/api/notify`, `/api/notifications`, dismiss,
   clear, caffeinate, and the startup print of the ingest URL (never the content).
-  Owner: feed-server. State: in-review. Depends on: T-001.
+  Owner: feed-server. State: done. Depends on: T-001.
   Touches: `server.py`.
   Notes (feed-server, 2026-12-17): Built in server.py only. udp_send, discover and
   static_file are unchanged. Every HTTP method goes through Handler._dispatch (the
@@ -78,15 +78,70 @@ Contract every task builds against: the "Interface contract" section of
   HTTP method: define do_HEAD/do_PUT/do_DELETE/do_OPTIONS/do_PATCH (or override at
   `handle_one_request`), so non-loopback clients get 404 for anything other than
   POST /api/notify, never a 501 that bypassed the guard.
+  Review 2026-12-17 (privacy-reviewer): FAIL. MAJOR: 270 drip-fed LAN connections exhausted
+  threads and fds and locked out the loopback dashboard. MINOR: an existing config dir is not
+  chmod 0700. MINOR: /api/cmd with a non-string ip returns 500. Sent back to feed-server: a
+  separate LAN concurrency cap, a total per-connection deadline, and the two minor fixes.
+  Rework (feed-server, 2026-12-17): server.py only. Server.process_request gives non-loopback
+  clients at most LAN_MAX_CONNS = 12 concurrent slots. Over the cap the socket is closed in
+  process_request with no thread spawned. Client IPs in LOCAL_IPS are never counted. The slot
+  is released in process_request_thread's finally, or in process_request if Thread.start
+  fails. Each LAN connection gets a threading.Timer of LAN_DEADLINE = 10 s that calls
+  socket.shutdown(SHUT_RDWR) (cut_off), which wakes any blocked read. It covers the request
+  line, headers, body and drain, and it is cancelled when the handler ends. The LAN drain
+  ceiling is now MAX_BODY + 4096; loopback keeps 1 MiB and the 15 s per-read timeout.
+  load_token chmods the config dir to 0700 after makedirs. /api/cmd returns 400 unless ip is a
+  non-empty str. Verified on port 8197 under `ulimit -n 256` with BEDSIDE_TOKEN=testtoken,
+  --no-caffeinate and a temp HOME. The flood held 270 drip-fed sockets from 192.168.0.109
+  for 26 s, reconnecting every socket the server closed (162001 connects in total). During
+  it, the loopback probe got `ok={'get': 81, 'cmd': 81} failures=0` with real getPilot
+  replies from the bulb at 192.168.0.119. Thread count peaked at 26 and fds at 50. After the
+  flood, threads were back to 1 and a LAN notify with the token returned 200
+  `{"ok": true, "id": 1}`. A single slow LAN client was closed at 10.01 s with headers never
+  finished, and at 10.01 s with Content-Length 1 MiB (after the 413). A loopback slow client
+  was still open at 30 s, which is unchanged. Regressions: 401 x2, 400, 413 (20 KB), 403 from
+  the LAN on notifications, dismiss, clear, cmd and /, 404 from the LAN for HEAD, PUT,
+  OPTIONS, DELETE, PATCH and FOO, cap 50 (n55 to n6), dismiss, clear-app and clear-all moving
+  seq, cmd ip list/int/empty 400. stderr was 0 bytes and the marker string appeared 0 times.
+  A pre-created 0755 config dir became drwx------ and the token was -rw-------.
   Added 2026-12-17 from T-006: drop items whose title and body are both empty after strip
   (reply `{"ok": true, "ignored": true}`), since Android 16 posts empty group summaries.
   Done when: every route behaves exactly as in the contract, a curl to the LAN IP with the
   token stores an item, the same call without the token gets 401, and a LAN-IP GET of
   `/api/notifications` gets 403.
+  Re-review 2026-12-17 (privacy-reviewer): PASS. Mixed flood under ulimit 256 gave 0 loopback
+  failures, threads stayed at about 26, no slot leak, timer and fd race safe, chmod covers
+  the run.sh order.
 
 - **T-003** — Server test suite.
-  Owner: test-runner. State: todo. Depends on: T-002.
+  Owner: test-runner. State: done. Depends on: T-002.
   Touches: `tests/test_server.py`.
+  Notes (test-runner, 2026-12-17): tests/test_server.py, 63 tests, written against the
+  Interface contract. `python3 -m unittest discover -s tests -v` gives "Ran 63 tests ... OK"
+  in about 3.5 s. Every server comes from make_server on port 0 in a thread and is shut down
+  in cleanup. server.TOKEN_PATH is patched to a temp dir for the whole module. Coverage:
+  the is_local truth table (LAN IPs, 127.0.0.2, evil.com, 127.0.0.1@evil.com, [::1], and a
+  missing or empty Host all refused); the store used directly (cap 50 and a custom cap,
+  dedupe with an injected clock at 9.5 s and 10.5 s, unknown dismiss, clear, seq going up,
+  800 concurrent adds); make_server printing nothing; notify with header and query tokens;
+  401 for missing, wrong, empty and non-ASCII tokens (header and query, never 500);
+  compare_digest spied and forced False; 400 for bad JSON and bad UTF-8; 413 at 16385
+  bytes with 16384 accepted; truncation to 64/200/1000 characters, also with multibyte
+  input; missing fields become ""; extra fields dropped; empty items ignored without
+  moving seq; HTTP dedupe; cap 50 newest first over HTTP; dismiss and clear replies; 403
+  for bad Hosts on every loopback route; traversal (raw `..`, `%2e%2e`, `%2f`, double
+  encoding, backslash, `//`) is 404 against the real web/ and against a temp web dir that
+  has a .js file just outside it; stdout and stderr are captured at both the Python and
+  fd level while a unique marker goes through valid, malformed, oversize, bad-length,
+  garbage-request-line and handler-exception paths, and nothing at all is written. A LAN
+  test binds 0.0.0.0 and connects through the LAN IP (skipped if there is none). It
+  confirms the server saw a non-loopback IP, then checks: GET /api/notifications is 403,
+  notify with the token is 200, notify without it is 401, and HEAD/PUT/OPTIONS/DELETE/
+  PATCH/FOO and unknown routes are 404. On loopback, those 6 methods on 5 routes all
+  returned 404 and the store did not change. A mutation run in a scratch script
+  monkeypatched server, leaving server.py unedited. The suite caught all five
+  mutations: default handle_error, default log_message, `==` in place of compare_digest,
+  a naive static resolver, and an is_local that ignores Host. No contract gaps found.
   Done when: `python3 -m unittest discover -s tests -v` passes. It must cover: token
   required and constant-time compare in use; 401, 400 and 413 paths; field truncation;
   cap of 50 with the oldest dropped; 10-second dedupe; dismiss of an unknown id; clear-all
@@ -94,6 +149,20 @@ Contract every task builds against: the "Interface contract" section of
   `Host: evil.com` from loopback, Host `[::1]` refused, and a missing Host refused); the static path traversal attempt
   `/web/../server.py` returning 404; and the server never writing notification text to
   stdout or stderr.
+  Verified 2026-12-17 by privacy-reviewer: pass (63 tests run, 0 skips; 13 extra mutations all
+  caught). The minor findings on `::ffff:127.0.0.1` and the testability hooks were fixed in the
+  contract. The exact seq==800 assertion moved to T-010.
+
+- **T-010** — Regression tests for the LAN connection limits added in the T-002 rework:
+  over-cap LAN connections are closed while loopback still answers, a slow LAN connection is
+  cut at the deadline, and slots are released (fresh LAN connections are accepted after a
+  flood). Keep it fast (shrink the cap and deadline through module constants in the test).
+  Owner: test-runner. State: todo. Depends on: T-002, T-003.
+  Touches: `tests/test_server.py`.
+  Also: relax `assertEqual(snap["seq"], 800)` (test_server.py, about line 434) to assert that
+  seq increased, because the contract only says seq goes up.
+  Done when: the suite passes, and each new test fails against a copy of server.py with that
+  limit removed.
 
 ## Milestone 2 — Dashboard
 
@@ -134,11 +203,69 @@ Contract every task builds against: the "Interface contract" section of
   relative time. Add dismiss per item, clear per group, and clear-all. Use `textContent`
   only. Older groups that don't fit are hidden behind a "+N more" line, with no scrolling.
   Show a calm empty state.
-  Owner: screen-builder. State: todo. Depends on: T-002, T-004.
+  Owner: screen-builder. State: in-review. Depends on: T-002, T-004.
   Touches: `web/feed.js`, `web/index.html` (feed region only), `web/style.css` (feed rules).
+  Notes (screen-builder, 2026-12-17): web/feed.js is new (one IIFE, no globals). It polls
+  GET /api/notifications with a setTimeout chain: the next poll is scheduled 1.5 s after the
+  previous one ends, an in-flight guard blocks overlap, and an AbortController drops a hung
+  request after 5 s. It re-renders when seq or the id list changes (the id list catches a
+  server restart where seq happens to repeat). After 2 failed polls #feed gets class "stale",
+  which shows a 7 px dim dot in the feed header and nothing else. Items are grouped by the
+  exact app string, and groups are ordered by their newest item. Each group has a header
+  with the app name (trimmed, or "Unknown app" if blank), a count pill and a quiet "Clear".
+  It shows the latest 3 items, then "+k more from <app>". Each item has a title (one line,
+  ellipsis; the body stands in if the title is blank), a body clamped to 2 lines with
+  newlines kept, a relative time and a × button. Relative times refresh every 30 s
+  from the stored ts, with no refetch. Fit: every group is laid out with "+N more" reserved,
+  then measured in order. A group that overflows is retried with 2, then 1 item. If even 1
+  will not fit, that group and every later one are hidden, and #feed-more says "+N more",
+  where N counts the hidden items. The first group is always kept, clipped if it has to be.
+  A ResizeObserver on #feed re-fits. Dismiss and clear are optimistic: a pending filter
+  hides the items at once, then the POST is sent with keepalive. The filter is dropped once
+  a poll that started after the POST finished comes back, so a poll already in flight
+  cannot bring a dismissed item back. Clear filters use the max id seen, so newer arrivals
+  still show. New items (not on first load) get one 4 s amber fade, and a re-render
+  continues it with a negative animation-delay rather than restarting it. It is turned off
+  under prefers-reduced-motion. Item data reaches the DOM only through textContent, and
+  aria-label/title use fixed strings. index.html: added .feed-head (a "Notifications"
+  label, #feed-count, the stale dot, and #feed-clear "Clear all", hidden when empty) and
+  enabled the feed.js script tag. style.css: feed rules only. The feed's padding-top is now
+  0.7 x gap, and the feed-more font is clamp(16px, 1.2vw, 22px).
+  Verified on port 8263 with BEDSIDE_TOKEN=testtoken, using tools/cdp_check.py; the
+  screenshots are in the session scratchpad. At 1280x800 and 1920x1080: noScroll true, JS
+  EXCEPTIONS 0 (the only console error is the favicon 404), 8 presets, 33 scenes. Group
+  order matched server recency, including the app "  zeta chat", which sorts by recency and
+  shows trimmed (all 5 groups listed at 1600x2600). The XSS body `<img src=x
+  onerror=alert(1)>` with quotes and a newline, and the app `Probe<b>App</b>`, rendered as
+  literal text: textContent included "<img", and #feed had 0 img elements. With 50 items
+  across 8 apps: "+43 more" at 1280 (Bravo 3 of 7 shown) and "+36 more" at 1920 (Bravo 3,
+  Alpha 1). Latency: posted at ts 144.30, the next poll response came at 145.35, and the
+  item was in the DOM (marked fresh) at the eval, 1.99 s after the post. Over 68 s there
+  were 46 polls, none overlapping, and the time read "1m" while seq stayed at 3. Clicking ×
+  removed the item at once, and curl confirmed id 58 was gone. A group Clear removed Alpha
+  (count 49 -> 42 on the page and on the server). Clear-all gave the empty state, and the
+  server returned items []. A group Clear on "  zeta chat" removed exactly that app on the
+  server. Killing the server mid-run kept the last items on screen and set the stale dot.
+  After a restart the dot cleared and a new post rendered.
+  Not verified: a live window resize (cdp_check evals cannot await a ResizeObserver frame;
+  only fresh loads at each size were checked), and the "yesterday"/"Nh" strings (the
+  server stamps ts, so old items cannot be seeded).
   Done when: posting test notifications with curl makes them appear within 2 seconds and
   group correctly, dismiss and clear work, an HTML payload like `<img src=x onerror=alert(1)>`
   renders as literal text, and the page still does not scroll with 50 items.
+
+- **T-011** — Fix bulb power state going stale (user-reported 2026-12-17). Turning the bulb
+  off means it can't be turned on again until a reload, and pressing power while a scene runs
+  only stops the scene. Root cause: a setPilot reply is `{"success": true}` with no `state`,
+  so `cmd()` never calls `reflect()`. The power button keeps its page-load state and sends
+  the wrong command next time. The same bug exists in `~/wiz/wiz_control.py`, which is frozen
+  under ADR-002.
+  Owner: screen-builder. State: todo. Depends on: T-004.
+  Touches: `web/bulb.js` only.
+  Done when: power toggles reliably in both directions any number of times without a reload.
+  Power off during a running scene turns the bulb off. The button, brightness, temp and scene
+  select show the bulb's real state after every command and after changes made elsewhere (the
+  WiZ app). Music sync behaviour is unchanged.
 
 ## Milestone 3 — Phone and launch
 

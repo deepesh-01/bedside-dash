@@ -1,6 +1,7 @@
 # Architecture
 
-STATUS: DRAFTED 2026-12-17 (nothing built yet; every section below is the plan the build follows)
+STATUS: CURRENT 2026-12-17. server.py (T-002) and the web/ layout (T-004) match this document.
+The feed UI (T-005) is in review and run.sh (T-008) is not built yet.
 
 Source of scope: [[01-requirements]]. Decisions: [[ADR-001-browser-runtime]],
 [[ADR-002-code-home-and-layout]], [[ADR-003-lan-exposure-model]].
@@ -40,7 +41,8 @@ panel. Nothing is written to disk except the ingest token.
 
 Base URL for the page: `http://127.0.0.1:8099`. All JSON.
 
-Loopback-only routes. These return 403 unless the client IP is `127.0.0.1` or `::1` and
+Loopback-only routes. These return 403 unless the client IP is `127.0.0.1`, `::1` or
+`::ffff:127.0.0.1` and
 the Host header's hostname is `127.0.0.1` or `localhost`. A Host of `[::1]` is refused,
 because the server binds IPv4 only, and a missing Host header is refused too:
 - `GET /` serves `web/index.html`.
@@ -68,12 +70,29 @@ LAN route. Any client may call it, and it needs the token:
   Otherwise the reply is `{"ok": true, "id": n}`.
 - Any other method or route returns 404 to non-loopback clients.
 
+LAN connection limits. These exist so a device on the WiFi cannot starve the dashboard or the
+bulb:
+- At most 12 non-loopback connections are open at once (`LAN_MAX_CONNS`). Connections over
+  the cap are closed before any thread starts. Loopback connections are never counted.
+- Each non-loopback connection has a 10-second total deadline (`LAN_DEADLINE`) covering
+  headers, body and response. A timer shuts the socket down when it fires.
+- At most about 20 KiB of an unread LAN body is drained (`LAN_DRAIN`). Loopback keeps
+  1 MiB.
+- `/api/cmd` returns 400 unless `ip` is a non-empty string.
+
 Testability hooks, which the tests rely on:
 - `is_local(client_ip, host_header) -> bool` is a pure function.
 - `make_server(bind, port, token, web_dir) -> ThreadingHTTPServer` builds the server without
   starting caffeinate or printing anything. `main()` does those.
-- `NotificationStore(cap=50, dedupe_seconds=10)` is a class with `add`, `list`, `dismiss`,
-  `clear` and `seq`. It is thread-safe under one `threading.Lock`.
+- `NotificationStore(cap=50, dedupe_seconds=10, clock=time.time)` is a class with `add`,
+  `list`, `dismiss`, `clear` and `seq`. It is thread-safe under one `threading.Lock`.
+  `add()` returns the new int id, or `None` for a duplicate. `seq` is a property, and
+  `dismiss()` bumps it even for an unknown id. `clock` exists so dedupe can be tested
+  without sleeping.
+- The server built by `make_server` exposes the store as `srv.store`.
+- The tests also patch `server.hmac` (to prove `compare_digest` is used),
+  `server.Handler.parse_request` and `server.TOKEN_PATH`. Renaming any of these means
+  updating `tests/test_server.py` in the same change.
 
 ## Data flow
 
