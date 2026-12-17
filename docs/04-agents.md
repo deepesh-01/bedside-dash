@@ -22,7 +22,7 @@ Every agent listed here has a file there, and every file there is listed here (t
   and LAN-exposure rules. Read-only: yes.
 - **forwarder-researcher**: picks the free Android notification forwarder and its exact
   config. Read-only: yes. Task: T-006.
-- **orchestrator** (main session, not a subagent): owns `docs/`, `tracking/`, and T-007
+- **orchestrator** (main session, not a subagent): owns `docs/`, `tracking/`, `tools/` (dev helpers such as `tools/cdp_check.py`, the headless browser check), and T-007
   (the phone setup guide).
 
 ## Retired agents

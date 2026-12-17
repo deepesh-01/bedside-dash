@@ -62,7 +62,9 @@ LAN route. Any client may call it, and it needs the token:
   are ignored. Values are truncated to 64, 200 and 1000 characters. A request larger than
   16 KiB returns 413. Bad JSON returns 400 and a bad or missing token returns 401. If the
   same (app, title, body) arrives again within 10 seconds, it is not stored again: the
-  reply is `{"ok": true, "duplicate": true}`. Otherwise the reply is `{"ok": true, "id": n}`.
+  reply is `{"ok": true, "duplicate": true}`. If title and body are both empty after stripping whitespace (Android 16 posts empty
+  group summaries), it is not stored and the reply is `{"ok": true, "ignored": true}`.
+  Otherwise the reply is `{"ok": true, "id": n}`.
 - Any other method or route returns 404 to non-loopback clients.
 
 Testability hooks, which the tests rely on:

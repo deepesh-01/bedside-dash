@@ -45,12 +45,12 @@ Everything else is off limits.
 
 1. Take exactly one task ID. Set it to `in-progress`.
 2. Build it.
-3. Verify it in a real browser where possible. Start `python3 server.py --port <spare>` in
-   the background and load the page headless (Brave is at
-   `/Applications/Brave Browser.app/Contents/MacOS/Brave Browser`; use `--headless=new
-   --screenshot=... --window-size=1280,800`, and `--dump-dom` for checks). Look at the
-   screenshot yourself. For feed tasks, seed items with curl to `/api/notify` using the
-   token. Kill the server before returning.
+3. Verify it in a real browser. Start `python3 server.py --port <spare>` in the background,
+   then run `python3 tools/cdp_check.py http://127.0.0.1:<port>/ <scratch>.png --size 1280x800
+   --eval "<js expression>"`. It prints JS exceptions, console errors and your expression's
+   value, and saves a screenshot. Do not use Brave's `--headless --screenshot`, which hangs
+   on this Mac. Look at the screenshot yourself with Read. For feed tasks, seed items with
+   curl to `/api/notify` using the token. Kill the server before returning.
 4. Append notes and set the task to `in-review`.
 5. Return the report.
 

@@ -14,6 +14,10 @@ ADRs (browser runtime, code home and layout, LAN exposure), the backlog T-001 to
 five agents are written. The build starts with T-001 (port the bulb panel into the repo) and
 T-006 (forwarder research), running in parallel.
 
+Repo is **public** at https://github.com/deepesh-01/bedside-dash (created 2026-12-17). The first
+commit holds only the planning docs. Code is committed only after privacy-reviewer passes it.
+Never commit tokens, real notification samples, LAN IPs or WiFi names.
+
 ## In flight
 
 - T-001 port to server.py plus web/ (feed-server).

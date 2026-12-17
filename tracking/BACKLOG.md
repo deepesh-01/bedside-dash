@@ -16,19 +16,40 @@ Contract every task builds against: the "Interface contract" section of
 
 - **T-001** — Port the bulb panel into this repo: `server.py` serves the page from static
   `web/` files. The behaviour stays identical to `~/wiz/wiz_control.py`.
-  Owner: feed-server. State: in-progress. Depends on: nothing.
+  Owner: feed-server. State: done. Depends on: nothing.
   Touches: `server.py`, `web/index.html`, `web/style.css`, `web/bulb.js`, `web/shell.js`.
   This is the one-time extraction; after it, `web/` belongs to screen-builder.
   Done when: `python3 server.py` serves `/` and every `/web/*` asset with 200,
   `/api/discover` and `/api/cmd` behave as before, the scene list lives in `bulb.js`,
   `make_server()` exists, `~/wiz/wiz_control.py` is untouched, and the page in a browser
   shows the same controls as before.
+  Notes (feed-server, 2026-12-17): server.py written; udp_send, discover and the /api/cmd
+  handler are copied verbatim (only change: `import time` moved to module level). PAGE split
+  into web/index.html, style.css, bulb.js (SCENES now a JS constant) and shell.js. Static
+  route: whitelist of 6 extensions, rejects any '%', '..', '/', or leading dot, then checks
+  the resolved path sits directly in web/. make_server(bind, port, token, web_dir) stores
+  token unused. main() still binds 127.0.0.1:8099. Verified on port 8187: all assets 200
+  with correct types and byte-identical to disk; 9 traversal and bad-name probes 404;
+  /api/discover returned the bulb; /api/cmd getPilot relayed. Headless Brave `--screenshot`
+  hangs on this machine even for a data: URL, so the page was checked over CDP instead:
+  0 JS exceptions, 33 scene options, 8 presets, bulb connected, no page scroll.
+  Only console error is /favicon.ico 404, same as the original.
+  Verified 2026-12-17 by privacy-reviewer: pass (25 traversal probes 404, assets byte-identical,
+  JS diff limited to the SCENES literal and $("fs")). Two minor findings moved to T-002.
 
 - **T-002** — LAN exposure and the notification backend. Bind 0.0.0.0, add the `is_local`
   guard, token bootstrap, `NotificationStore`, `/api/notify`, `/api/notifications`, dismiss,
   clear, caffeinate, and the startup print of the ingest URL (never the content).
   Owner: feed-server. State: todo. Depends on: T-001.
   Touches: `server.py`.
+  Added 2026-12-17 from the T-001 review: (a) override the server's `handle_error` so
+  exceptions never print a traceback or message to stderr (it could carry notification text),
+  and wrap handler parsing so bad input returns 400. (b) The access guard must run for every
+  HTTP method: define do_HEAD/do_PUT/do_DELETE/do_OPTIONS/do_PATCH (or override at
+  `handle_one_request`), so non-loopback clients get 404 for anything other than
+  POST /api/notify, never a 501 that bypassed the guard.
+  Added 2026-12-17 from T-006: drop items whose title and body are both empty after strip
+  (reply `{"ok": true, "ignored": true}`), since Android 16 posts empty group summaries.
   Done when: every route behaves exactly as in the contract, a curl to the LAN IP with the
   token stores an item, the same call without the token gets 401, and a LAN-IP GET of
   `/api/notifications` gets 403.
@@ -73,8 +94,19 @@ Contract every task builds against: the "Interface contract" section of
 
 - **T-006** — Research the free Android forwarder that can POST JSON with a custom header,
   and pick one (candidates: MacroDroid, a dedicated notification-forwarder app, ntfy).
-  Owner: forwarder-researcher. State: todo. Depends on: nothing.
+  Owner: forwarder-researcher. State: done. Depends on: nothing.
   Touches: nothing (report only).
+  Notes (2026-12-17): Recommendation: MacroDroid, free tier (5-macro limit; this needs 1).
+  Trigger: Notification Received, any app except MacroDroid, ignore ongoing. Constraint:
+  connected to the home WiFi. The body is built as a local dictionary `n` (app =
+  `{not_app_name}`, title = `{not_title}`, body = `{notification}`) and sent as `{lvjson=n}`,
+  so JSON escaping is handled; raw magic text in a hand-written JSON string is not
+  documented as escaped. The HTTP Request action supports the `X-Bedside-Token` header.
+  Runner-up: SmsForwarder (sideloaded, Umeng analytics, extra permissions). Ruled out: ntfy
+  (it has no notification listener), Message487 (HTTPS only), small GitHub forwarders (no
+  releases). Unverified: whether MacroDroid allows cleartext HTTP to a LAN IP, so test it
+  first in T-007/T-009. Risks: battery optimisation, Android 15+ hiding OTP text, Android
+  16 empty group-summary posts.
   Done when: the report names one app, gives the exact variables or fields that map to
   app, title and body, confirms it works on the free tier, and says whether it can send
   the `X-Bedside-Token` header.

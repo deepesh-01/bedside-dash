@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WiZ Control</title>
+<link rel="stylesheet" href="/web/style.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <div>
+      <h1>WiZ Control</h1>
+      <div class="sub"><span id="dot" class="dot"></span><span id="who">no bulb yet</span></div>
+    </div>
+    <button id="fs" class="fsbtn">Full screen</button>
+  </div>
+
+  <div class="card">
+    <button id="scan" class="scan">Scan for bulb</button>
+    <div id="scanmsg" class="status"></div>
+  </div>
+
+  <div class="cols">
+  <div id="panel" class="card disabled">
+    <div class="row">
+      <button id="power" class="power off">Toggle</button>
+    </div>
+    <div class="row">
+      <label>Brightness</label>
+      <input id="dim" type="range" min="10" max="100" value="80">
+      <span id="dimv" class="val">80%</span>
+    </div>
+    <div class="row">
+      <label>White</label>
+      <input id="temp" type="range" min="2200" max="6500" value="4000">
+      <span id="tempv" class="val">4000K</span>
+    </div>
+    <div class="row">
+      <label>Color</label>
+      <input id="color" type="color" value="#ffb74d">
+      <button id="applycolor">Apply</button>
+    </div>
+    <div class="row">
+      <label>Scene</label>
+      <select id="scene"></select>
+    </div>
+    <div class="row">
+      <label>Speed</label>
+      <input id="speed" type="range" min="10" max="200" value="100">
+      <span id="speedv" class="val">100</span>
+    </div>
+    <div id="msg" class="status"></div>
+  </div>
+
+  <div id="presetcard" class="card disabled">
+    <p class="section">Presets</p>
+    <div class="grid">
+      <button data-p="reading">Reading</button>
+      <button data-p="warm">Warm dim</button>
+      <button data-p="movie">Movie</button>
+      <button data-p="focus">Focus</button>
+      <button data-p="sunset">Sunset</button>
+      <button data-p="relax">Relax</button>
+      <button data-p="night">Night light</button>
+      <button data-p="party">Party</button>
+    </div>
+  </div>
+
+  <div id="musiccard" class="card disabled">
+    <p class="section">Music sync</p>
+    <button id="music" class="music">Start music sync</button>
+    <canvas id="viz" class="viz"></canvas>
+    <div id="musicmsg" class="status"></div>
+    <div class="hint">Uses the Mac mic. Bass drives red, mids green, highs blue,
+      loudness drives brightness. Smoothed and rate-capped, no harsh strobing.</div>
+  </div>
+  </div>
+
+  <div class="hint">Localhost only. If Scan finds nothing, the bulb isn't on the 2.4 GHz network yet.</div>
+</div>
+
+<script src="/web/bulb.js"></script>
+<script src="/web/shell.js"></script>
+</body>
+</html>
