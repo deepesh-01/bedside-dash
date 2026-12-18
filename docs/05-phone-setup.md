@@ -1,7 +1,8 @@
 # Phone setup (Android, MacroDroid)
 
 STATUS: DRAFT 2026-12-17. Steps follow the T-006 research and the real server.py startup
-output. The cleartext-HTTP check still needs confirming on the first real phone test (T-009).
+output. Cleartext HTTP confirmed 2026-12-18: MacroDroid's HTTP Request action POSTed plain
+`http://` to the Mac's LAN address and got 200 (T-009, first check).
 
 This sends every Android notification to the bedside Mac over home WiFi. Nothing goes through
 a cloud service: MacroDroid posts directly to the Mac's LAN address. Background:
@@ -13,6 +14,8 @@ a cloud service: MacroDroid posts directly to the Mac's LAN address. Background:
 
 - The phone and the Mac on the same home WiFi.
 - MacroDroid from the Play Store. The free tier is enough, since this uses 2 of its 5 macros.
+- The server started in LAN mode (`./run.sh` or `python3 server.py`, not `--bind 127.0.0.1`).
+  If it listens on 127.0.0.1 only, the phone's request times out.
 - Two values from the Mac, printed by `server.py` when it starts:
   - the line `phone ingest URL:       http://<mac-lan-ip>:8099/api/notify`
   - the token, on the line `new ingest token (saved to ...)`. It is printed only the first
@@ -93,6 +96,10 @@ saving stopped MacroDroid, or the Mac's address changed (see the DHCP reservatio
   apps" (Settings > Battery > Background usage limits). Without this, Android quietly stops
   forwarding after a while.
 - After any Android update, check that notification access is still granted.
+- Allow **Alarms & reminders** (exact alarms) for MacroDroid (Settings > Apps > MacroDroid).
+  Without it the System Log says "Could not schedule exact alarm as permission not granted",
+  and the 15-minute heartbeat fires late, so "phone last seen" can drift toward the 45-minute
+  mark on a quiet night.
 
 ## 4. Test it
 
@@ -102,8 +109,8 @@ saving stopped MacroDroid, or the Mac's address changed (see the DHCP reservatio
      about 2 seconds.
    - 401 means the token is wrong or the header name is misspelled.
    - 400 means the body is not valid JSON. Check that the body is `{lvjson=n}`.
-   - "CLEARTEXT communication not permitted" means MacroDroid refused plain HTTP. Stop here
-     and report it, because the design assumes plain HTTP on the LAN.
+   - "CLEARTEXT communication not permitted" would mean MacroDroid refused plain HTTP. It did
+     not on the first real test (2026-12-18), but report it if a later version starts to.
    - A timeout means the firewall blocked it, the IP is wrong, or the phone is on a
      different network.
 2. Send yourself a real message, ideally one with a `"` in it and a line break, and confirm it

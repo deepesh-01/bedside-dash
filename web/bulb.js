@@ -99,7 +99,7 @@ async function sync(tries) {
 function cmdFast(params) {
   if (!bulb) return;
   fetch("/api/cmd", {
-    method: "POST", keepalive: true,
+    method: "POST",
     headers: {"Content-Type": "application/json"},
     body: JSON.stringify({ip: bulb.ip, params, method: "setPilot", fast: true})
   }).catch(() => {});

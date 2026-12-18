@@ -806,7 +806,7 @@ Contract every task builds against: the "Interface contract" section of
   the normal path. The working tree is otherwise at HEAD: the T-014 rework-3 files were swapped
   out for the night and live on the local wip/t014 branch (aa8d682), which still has the
   keepalive bug.
-  Owner: screen-builder. State: in-review (2026-12-18). Depends on: nothing.
+  Owner: screen-builder. State: done (2026-12-18). Depends on: nothing.
   Touches: `web/bulb.js` (cmdFast only). This amends the "cmdFast byte-identical" rule from
   T-011/T-014: cmdFast changes by exactly this one property.
   Done when: a 3-minute music run sends without a single failed fetch (headless probe), a real
@@ -831,6 +831,12 @@ Contract every task builds against: the "Interface contract" section of
   shares the budget (see T-023). Still open: rebase the same line onto wip/t014.
   Real-bulb check: the user ran the hotfix on their own page on 2026-12-17/18; the server kept
   sending colour in 44 of 45 two-second windows over 90 s, well past the old cutoff.
+  Review 2026-12-18 (privacy-reviewer): PASS on the code. One-line diff confirmed; with the fix
+  1426 of 1426 sends over 190 s, 0 keepalive; HEAD 696 ok then all failed from 93 s. Unload,
+  stopMusic and T-011 invariants unaffected. Ran 102, OK. Real-bulb clause: evidenced by the
+  user's own use (continuous sending in a 90 s window measured after several minutes of
+  running), not by a formal 3-minute measurement; recheck during the T-014 music soak.
+  The reviewer's feed.js finding is T-023.
 
 - **T-023** — Drop keepalive from feed.js post() (dismiss and clear), found in T-022. post()
   uses `keepalive: true` and never reads the reply, so each dismiss or clear holds 8 to 25 bytes
@@ -847,6 +853,13 @@ Contract every task builds against: the "Interface contract" section of
   Owner: test-runner (simulated half), user (phone half). State: todo.
   Depends on: T-005, T-007, T-008.
   Done when: one real Android notification shows on the screen within 2 seconds.
+  Progress 2026-12-18 (orchestrator, with the user): first check passed. A manual MacroDroid
+  macro POSTed {"ping": true} with the token header over plain http to the Mac's LAN address:
+  HTTP 200, reply {"ok": true, "ping": true}, and the server's phone_seen updated. The server
+  had been running with --bind 127.0.0.1 and had to be restarted in LAN mode first. MacroDroid
+  logs a missing exact-alarm permission, which will make the heartbeat inexact (guide updated).
+  Next: build the forward macro (guide section 2) and the heartbeat (2b), then a real
+  notification.
 
 ---
 
