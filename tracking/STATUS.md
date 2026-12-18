@@ -23,8 +23,8 @@ Never commit tokens, real notification samples, LAN IPs or WiFi names.
 - Working end to end since 2026-12-18: a real Android notification reaches the dashboard
   through MacroDroid (generated macros, plain-text body), with the heartbeat feeding
   "phone last seen".
-- Done 2026-12-18 and committed locally: T-019, T-021 (pushed earlier), T-022, T-023, T-024,
-  T-025, T-026 (outside the repo), T-028, T-009. Local commits not yet pushed.
+- Done 2026-12-18, committed and pushed: T-019, T-021 (pushed earlier), T-022, T-023, T-024,
+  T-025, T-026 (outside the repo), T-028, T-009.
 - T-014 bulb offline indicator: on the LOCAL branch wip/t014 only (aa8d682). Must be rebased
   onto main (it predates T-022's keepalive fix) and re-reviewed with a 5+ minute music soak.
 - T-027 (MINOR): chunked text/plain notify is silently ignored. todo.
