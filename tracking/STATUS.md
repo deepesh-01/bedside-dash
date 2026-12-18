@@ -42,7 +42,7 @@ Read session-logs/HANDOFF_2026-12-18.md. Ask the user the open questions below, 
 
 ## Open questions for the user
 
-- Push the 8 local commits to GitHub?
+- (Answered 2026-12-18: pushed.)
 - LAN IPs in old git history: leave them, or rewrite and force-push?
 - Router brand, for the DHCP reservation walkthrough.
 - What the warning triangle on the MacroDroid forward trigger says.
