@@ -914,8 +914,38 @@ Contract every task builds against: the "Interface contract" section of
   text/plain POST with no Content-Length (chunked) gets 200 {"ok": true, "ignored": true},
   body unread, phone_seen updated; the same request as JSON gets 400. Fix: 411 (or 400) when
   a text body has no Content-Length. Unlikely in practice (MacroDroid's OkHttp sends a length
-  for string bodies). Owner: feed-server, tests by test-runner. State: todo.
+  for string bodies). Owner: feed-server, tests by test-runner. State: done (2026-12-18).
   Touches: `server.py`, `tests/test_server.py`.
+  Notes (2026-12-18, feed-server): server.py _notify (lines 483-488): after the token check,
+  a text/plain notify with no Content-Length header or with any Transfer-Encoding header
+  raises BadRequest(411, "length required") before reading, with _body_left zeroed so
+  _drain never reads the chunked body. store.touch() is not reached. JSON notify and the
+  other routes are unchanged. Unittest: Ran 145, OK. Curl on a throwaway 127.0.0.1 server:
+  chunked text with no token 401, with token 411, CL plus TE 411, phone_seen unchanged
+  after a 411 (both null and non-null), chunked JSON still 400, text with CL 200,
+  ping/dismiss/clear 200. Contract: 411 added to docs/02-architecture.md by the
+  orchestrator the same day. Tests by test-runner (below).
+  Notes (2026-12-18, test-runner): 16 tests added in tests/test_server.py, class
+  TextNotifyLengthRequiredTests (FakeClock store, 127.0.0.1 on port 0). Raw-socket helper
+  sends headers only and reads one full reply without half-closing, so a server that waited
+  for the body would time out; any chunk body is sent only after the reply is read. Covers:
+  chunked text 411 (three content types, token in header or query), any Transfer-Encoding
+  411, CL plus TE 411, no CL and no TE 411 (open and half-closed), bad, missing, empty or
+  wrong-query token is 401 for all three shapes, phone_seen stays null or keeps a prior
+  ping or item value with the feed unchanged, chunk body sent after the 411 is never stored,
+  no stdout or stderr output. Regressions: text with CL is 200 with an id, text CL 0 is
+  ignored, chunked JSON is 400 bad json, chunked JSON with a bad token is 401. Against
+  HEAD's pre-fix server.py, 11 of the 16 fail (23 failures counting subtests). Against
+  the current server.py the class passed 5 runs out of 5. Full suite: Ran 161, OK.
+  Notes (2026-12-18, test-runner, privacy-reviewer MINOR): added
+  test_411_with_content_length_and_te_closes_without_draining (CL 26 + TE, no body: 411,
+  then EOF within 1 s). Fails with the `_body_left = 0` line removed in a scratch copy,
+  passes 5/5 on current code. Full suite: Ran 162, OK.
+  Review 2026-12-18 (privacy-reviewer): PASS. 401 before 411 (header and query token); no
+  body byte read or drained on the 411 path; one reply and EOF for CL plus TE pipelining;
+  lowercase TE, empty TE, HTTP/1.0 and Expect: 100-continue covered; other routes and the
+  access guard unchanged; stdout and stderr empty. 7 mutants, all caught after the
+  drain-guard test was added. Ran 162, OK twice. No LAN IPs, tokens or SSIDs in the diff.
 
 - **T-026** — Generate the MacroDroid macros as importable files (orchestrator, with the user).
   Built from the user's own export of a test macro (HttpRequestAction schema taken from it).
@@ -998,6 +1028,7 @@ Move finished tasks here with the date and who verified them, so the file stays 
   PASS (2bcf7db).
 - **T-028** — run.sh app window instead of kiosk. Done 2026-12-18, privacy-reviewer PASS
   (0748f4a). Real Brave window not yet seen by the user.
+- **T-027** — chunked text/plain notify gets 411. Done 2026-12-18, privacy-reviewer PASS.
 - **T-026** — MacroDroid macros generated and imported. Done 2026-12-18, verified on the
   user's phone (files live outside the repo).
 - **T-009** — real Android notification on the dashboard. Done 2026-12-18, verified by the

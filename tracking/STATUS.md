@@ -4,19 +4,15 @@ Read this first, every session. Update it after each meaningful step, not at end
 
 ---
 
-Phase: **BUILD**, v1 working end to end (phone to dashboard); T-014 and T-027 open.
-Last updated: 2026-12-18 (session close)
+Phase: **BUILD**, v1 working end to end (phone to dashboard); T-014 open.
+Last updated: 2026-12-18 (session 2)
 
 ## Where things stand
 
-Requirements were approved on 2026-12-17, with v1 as browser-only. The architecture, three
-ADRs (browser runtime, code home and layout, LAN exposure), the backlog T-001 to T-009, and
-five agents are written. The build starts with T-001 (port the bulb panel into the repo) and
-T-006 (forwarder research), running in parallel.
-
-Repo is **public** at https://github.com/deepesh-01/bedside-dash (created 2026-12-17). The first
-commit holds only the planning docs. Code is committed only after privacy-reviewer passes it.
-Never commit tokens, real notification samples, LAN IPs or WiFi names.
+Requirements approved 2026-12-17 (v1 browser-only). Five agents staffed (docs/04-agents.md).
+v1 works end to end since 2026-12-18. Repo is **public** at
+https://github.com/deepesh-01/bedside-dash. Code is committed only after privacy-reviewer
+passes it. Never commit tokens, real notification samples, LAN IPs or WiFi names.
 
 ## In flight
 
@@ -27,9 +23,13 @@ Never commit tokens, real notification samples, LAN IPs or WiFi names.
   T-025, T-026 (outside the repo), T-028, T-009.
 - T-014 bulb offline indicator: on the LOCAL branch wip/t014 only (aa8d682). Must be rebased
   onto main (it predates T-022's keepalive fix) and re-reviewed with a 5+ minute music soak.
-- T-027 (MINOR): chunked text/plain notify is silently ignored. todo.
-- Privacy: real LAN IPs are gone from current files; still in old git history pending the
-  user's decision.
+- T-027 done 2026-12-18: chunked text/plain notify gets 411. 17 tests (Ran 162, OK),
+  privacy-reviewer PASS, committed and pushed.
+- Privacy: real LAN IPs are gone from current files. Old git history keeps them; user
+  decided 2026-12-18 to leave it (no rewrite).
+- run.sh still showed a kiosk window: cause is a Brave started with --kiosk before T-028,
+  still running on the dashboard profile; run.sh hands it the URL. User to Cmd+Q it and
+  rerun. No code change needed.
 
 ## Blocked
 
@@ -37,12 +37,13 @@ Never commit tokens, real notification samples, LAN IPs or WiFi names.
 
 ## Next action
 
-Read session-logs/HANDOFF_2026-12-18.md. Ask the user the open questions below, then T-027
-(no bulb), then T-014 when the bulb is free.
+Finish T-027 (tests, review, commit, push). Then T-014, only after the user gives explicit
+permission, because its review drives the real bulb they are using for music sync.
 
 ## Open questions for the user
 
-- (Answered 2026-12-18: pushed.)
-- LAN IPs in old git history: leave them, or rewrite and force-push?
-- Router brand, for the DHCP reservation walkthrough.
-- What the warning triangle on the MacroDroid forward trigger says.
+- Answered 2026-12-18: the warning triangle on the forward trigger shows nothing when
+  tapped and the macro fires regardless (closed; revisit only if forwarding stops while
+  idle); DHCP reservation done on the home router (Mac keeps its address,
+  so the MacroDroid macros need no regeneration); LAN-IP history left as is; MacroDroid battery Unrestricted and
+  Alarms & reminders allowed.

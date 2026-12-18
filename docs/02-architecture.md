@@ -85,7 +85,10 @@ LAN route. Any client may call it, and it needs the token:
   line breaks included. Missing lines are `""`, and nothing is trimmed. The fields then
   follow exactly the JSON rules above (limits, empty-ignored, dedupe across both forms,
   `phone_seen`, reply shape). A text body is never a ping. Token, 401 and 413 are decided
-  before the body is read, as for JSON. MacroDroid uses this form because it inserts
+  before the body is read, as for JSON. A text body sent without a `Content-Length` header,
+  or with any `Transfer-Encoding` header (chunked), returns 411 `{"error": "length
+  required"}` after the token check and before any body byte is read, and does not update
+  `phone_seen` (T-027). MacroDroid uses this form because it inserts
   notification text into a body unescaped, which would break a hand-written JSON body. A
   title containing a line break shifts the rest into body.
 - Any other method or route returns 404 to non-loopback clients.

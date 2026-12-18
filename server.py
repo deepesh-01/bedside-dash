@@ -480,6 +480,12 @@ class Handler(BaseHTTPRequestHandler):
         if not self._token_ok():
             raise BadRequest(401, "unauthorized")
         text = self._is_text()
+        if text and (self.headers.get("Content-Length") is None or
+                     "Transfer-Encoding" in self.headers):
+            # A chunked text body would otherwise read as empty and pass as an
+            # ignored item. Refuse it unread; _drain must not touch it either.
+            self._body_left = 0
+            raise BadRequest(411, "length required")
         req = self._read_text() if text else self._read_json()
         # Past the token and the parse, this is the phone: duplicates, empties
         # and pings all count as signs of life.

@@ -2499,5 +2499,318 @@ class TextNotifyNoEchoTests(TextNotifyBase):
         self.assertEqual(out["stderr"], "")
 
 
+
+# ---------------------------------------------------------------------------
+# 411 for a text body without a length (T-027, contract in
+# docs/02-architecture.md "Plain-text form"). A text/plain POST /api/notify
+# with no Content-Length header, or with any Transfer-Encoding header, gets
+# 411 {"error": "length required"} after the token check (401 wins) and before
+# any body byte is read. phone_seen is not updated. JSON is unchanged: chunked
+# JSON is still 400.
+#
+# These send headers only and read the reply without half-closing, so a
+# server that waited for the body would time out instead of answering. The
+# chunk body, when sent at all, goes after the reply has been read, so an
+# unread body can never reset the connection before the status arrives.
+# ---------------------------------------------------------------------------
+
+CHUNK_BODY = b"1a\r\nChat\nMade-up title\nmade up\r\n0\r\n\r\n"
+
+
+class TextNotifyLengthRequiredTests(TextNotifyBase):
+
+    LENGTH_REQUIRED = {"error": "length required"}
+
+    def head_only(self, headers, path="/api/notify", after=None):
+        """Send a POST request line and headers, no body, and read one full
+        reply (headers plus Content-Length bytes) without half-closing. Then
+        send `after`, if given, ignoring errors (the server may already have
+        closed).
+
+        Stops at a complete reply rather than EOF: after a 401 the server may
+        still be draining a declared Content-Length that is never sent.
+        Returns (status, headers dict lowercased, body bytes).
+        """
+        lines = ["POST %s HTTP/1.1" % path, "Host: 127.0.0.1:%d" % self.port]
+        lines += ["%s: %s" % kv for kv in headers]
+        req = ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1")
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+        data = b""
+        status = hdrs = body = None
+        try:
+            s.sendall(req)
+            while True:
+                try:
+                    c = s.recv(65536)
+                except socket.timeout:
+                    self.fail("no full reply within 5 s (server waited for "
+                              "a body?): %r" % data)
+                except OSError:
+                    c = b""
+                data += c
+                head, sep, body = data.partition(b"\r\n\r\n")
+                if sep and status is None:
+                    hlines = head.decode("latin-1").split("\r\n")
+                    parts = hlines[0].split(" ", 2)
+                    self.assertEqual(parts[0][:5], "HTTP/", hlines[0])
+                    status = int(parts[1])
+                    hdrs = {}
+                    for line in hlines[1:]:
+                        k, _, v = line.partition(":")
+                        hdrs[k.strip().lower()] = v.strip()
+                    self.assertIn("content-length", hdrs, hdrs)
+                if status is not None and \
+                        len(body) >= int(hdrs["content-length"]):
+                    body = body[:int(hdrs["content-length"])]
+                    break
+                if not c:
+                    self.fail("connection closed before a full reply: %r"
+                              % data)
+            if after is not None:
+                try:
+                    s.sendall(after)
+                except OSError:
+                    pass
+        finally:
+            s.close()
+        return status, hdrs, body
+
+    @staticmethod
+    def text_headers(ctype="text/plain", token=TOKEN, extra=()):
+        h = []
+        if ctype is not None:
+            h.append(("Content-Type", ctype))
+        if token is not None:
+            h.append(("X-Bedside-Token", token))
+        h.extend(extra)
+        return h
+
+    CHUNKED = (("Transfer-Encoding", "chunked"),)
+
+    def assert_411(self, status, body):
+        self.assertEqual(status, 411, body)
+        self.assertEqual(json.loads(body), self.LENGTH_REQUIRED)
+
+    # -- 411 cases ---------------------------------------------------------
+
+    def test_chunked_text_with_good_token_is_411(self):
+        for ctype in ("text/plain", "text/plain; charset=utf-8",
+                      "TEXT/PLAIN; CHARSET=UTF-8"):
+            with self.subTest(ctype=ctype):
+                status, hdrs, body = self.head_only(
+                    self.text_headers(ctype, extra=self.CHUNKED))
+                self.assert_411(status, body)
+                self.assertTrue(
+                    hdrs.get("content-type", "").startswith(
+                        "application/json"), hdrs)
+        self.assert_nothing_happened()
+
+    def test_chunked_text_with_token_in_query_is_411(self):
+        status, _, body = self.head_only(
+            self.text_headers(token=None, extra=self.CHUNKED),
+            path="/api/notify?token=" + TOKEN)
+        self.assert_411(status, body)
+        self.assert_nothing_happened()
+
+    def test_chunked_text_body_sent_after_reply_is_never_stored(self):
+        status, _, body = self.head_only(
+            self.text_headers(extra=self.CHUNKED), after=CHUNK_BODY)
+        self.assert_411(status, body)
+        time.sleep(0.2)  # give any stray handler time to act
+        self.assert_nothing_happened()
+
+    def test_any_transfer_encoding_on_text_is_411(self):
+        for te in ("chunked", "Chunked", "gzip, chunked", "identity"):
+            with self.subTest(te=te):
+                status, _, body = self.head_only(
+                    self.text_headers(extra=(("Transfer-Encoding", te),)))
+                self.assert_411(status, body)
+        self.assert_nothing_happened()
+
+    def test_text_with_content_length_and_transfer_encoding_is_411(self):
+        for cl in ("0", "26"):
+            with self.subTest(content_length=cl):
+                status, _, body = self.head_only(self.text_headers(extra=(
+                    ("Content-Length", cl),
+                    ("Transfer-Encoding", "chunked"))))
+                self.assert_411(status, body)
+        self.assert_nothing_happened()
+
+    def test_411_with_content_length_and_te_closes_without_draining(self):
+        # The declared 26 bytes are never sent. The 411 must not wait for
+        # them: the server closes at once rather than draining (which could
+        # hold the handler for up to its 15 s socket timeout).
+        req = ("POST /api/notify HTTP/1.1\r\n"
+               "Host: 127.0.0.1:%d\r\n"
+               "Content-Type: text/plain\r\n"
+               "X-Bedside-Token: %s\r\n"
+               "Content-Length: 26\r\n"
+               "Transfer-Encoding: chunked\r\n\r\n"
+               % (self.port, TOKEN)).encode()
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+        try:
+            s.sendall(req)
+            data = b""
+            while b"\r\n\r\n" not in data:
+                c = s.recv(65536)
+                self.assertTrue(c, "closed before a reply: %r" % data)
+                data += c
+            head, _, body = data.partition(b"\r\n\r\n")
+            self.assertEqual(head.split(b" ", 2)[1], b"411", data)
+            n = int([ln.split(b":", 1)[1] for ln in head.split(b"\r\n")
+                     if ln.lower().startswith(b"content-length:")][0])
+            s.settimeout(1.0)
+            while len(body) < n:
+                c = s.recv(65536)
+                self.assertTrue(c, "closed mid-reply: %r" % data)
+                body += c
+            self.assertEqual(json.loads(body[:n]), self.LENGTH_REQUIRED)
+            extra = body[n:]
+            try:
+                while True:
+                    c = s.recv(65536)
+                    if not c:
+                        break
+                    extra += c
+            except socket.timeout:
+                self.fail("server kept the connection open over 1 s after "
+                          "the 411 (draining the unsent body?)")
+            except ConnectionResetError:
+                pass  # closed, which is what this checks
+            self.assertEqual(extra, b"")
+        finally:
+            s.close()
+        self.assert_nothing_happened()
+
+    def test_text_with_no_length_and_no_encoding_is_411(self):
+        status, _, body = self.head_only(
+            self.text_headers(extra=(("Connection", "close"),)))
+        self.assert_411(status, body)
+        self.assert_nothing_happened()
+
+    def test_text_with_no_length_half_closed_is_411(self):
+        req = ("POST /api/notify HTTP/1.1\r\n"
+               "Host: 127.0.0.1:%d\r\n"
+               "Content-Type: text/plain\r\n"
+               "X-Bedside-Token: %s\r\n"
+               "Connection: close\r\n\r\n" % (self.port, TOKEN)).encode()
+        data = self.raw(req)
+        self.assertTrue(data.startswith(b"HTTP/1."), data)
+        self.assertEqual(data.split(b" ", 2)[1], b"411", data)
+        self.assertEqual(json.loads(data.partition(b"\r\n\r\n")[2]),
+                         self.LENGTH_REQUIRED)
+        self.assert_nothing_happened()
+
+    # -- token wins ----------------------------------------------------------
+
+    def test_bad_or_missing_token_is_401_not_411(self):
+        tokens = [("missing", None, "/api/notify"),
+                  ("wrong", "nope", "/api/notify"),
+                  ("empty", "", "/api/notify"),
+                  ("wrong query", None, "/api/notify?token=nope")]
+        shapes = [("chunked", self.CHUNKED),
+                  ("CL and TE", (("Content-Length", "5"),
+                                 ("Transfer-Encoding", "chunked"))),
+                  ("no length", (("Connection", "close"),))]
+        for tname, tok, path in tokens:
+            for sname, extra in shapes:
+                with self.subTest(token=tname, shape=sname):
+                    status, _, body = self.head_only(
+                        self.text_headers(token=tok, extra=extra), path=path)
+                    self.assertEqual(status, 401, body)
+                    self.assertEqual(json.loads(body),
+                                     {"error": "unauthorized"})
+        self.assert_nothing_happened()
+
+    # -- phone_seen and feed untouched ---------------------------------------
+
+    def test_411_leaves_phone_seen_null(self):
+        self.tick()
+        status, _, body = self.head_only(
+            self.text_headers(extra=self.CHUNKED))
+        self.assert_411(status, body)
+        self.assertIsNone(self.feed()["phone_seen"])
+
+    def test_411_leaves_prior_phone_seen_and_feed_unchanged(self):
+        t_ping = self.tick()
+        self.assertEqual(self.text_json('{"ping": true}',
+                                        ctype="application/json"),
+                         {"ok": True, "ping": True})
+        self.assertEqual(self.feed()["phone_seen"], t_ping)
+        t_item = self.tick()
+        self.stored("Chat\nMade-up title\nmade-up body")
+        before = self.feed()
+        self.assertEqual(before["phone_seen"], t_item)
+        for sname, extra in (
+                ("chunked", self.CHUNKED),
+                ("CL and TE", (("Content-Length", "5"),
+                               ("Transfer-Encoding", "chunked"))),
+                ("no length", (("Connection", "close"),))):
+            with self.subTest(shape=sname):
+                self.tick()
+                status, _, body = self.head_only(
+                    self.text_headers(extra=extra), after=CHUNK_BODY)
+                self.assert_411(status, body)
+                self.assertEqual(self.feed(), before)
+        self.assertEqual(self.feed()["phone_seen"], t_item)
+
+    def test_411_is_not_a_ping_after_a_ping(self):
+        t = self.tick()
+        self.text_json('{"ping": true}')
+        self.tick()
+        status, _, body = self.head_only(
+            self.text_headers(extra=self.CHUNKED))
+        self.assert_411(status, body)
+        f = self.feed()
+        self.assertEqual(f["phone_seen"], t)
+        self.assertEqual(f["items"], [])
+        self.assertEqual(f["seq"], 0)
+
+    # -- regressions ---------------------------------------------------------
+
+    def test_text_with_content_length_still_200_with_id(self):
+        t = self.tick()
+        item = self.stored("Chat\nMade-up title\nmade-up body")
+        self.assertEqual(self.fields(item),
+                         ("Chat", "Made-up title", "made-up body"))
+        self.assertEqual(self.feed()["phone_seen"], t)
+
+    def test_text_with_content_length_zero_still_ignored(self):
+        t = self.tick()
+        status, _, body = self.head_only(
+            self.text_headers(extra=(("Content-Length", "0"),)))
+        self.assertEqual(status, 200, body)
+        self.assertEqual(json.loads(body), {"ok": True, "ignored": True})
+        self.assertEqual(self.feed()["phone_seen"], t)
+
+    def test_chunked_json_still_400_bad_json(self):
+        for ctype in (None, "application/json",
+                      "application/json; charset=utf-8"):
+            with self.subTest(ctype=ctype):
+                self.tick()
+                status, _, body = self.head_only(
+                    self.text_headers(ctype, extra=self.CHUNKED))
+                self.assertEqual(status, 400, body)
+                self.assertEqual(json.loads(body), {"error": "bad json"})
+        self.assert_nothing_happened()
+
+    def test_chunked_json_with_bad_token_still_401(self):
+        status, _, body = self.head_only(
+            self.text_headers("application/json", token="nope",
+                              extra=self.CHUNKED))
+        self.assertEqual(status, 401, body)
+        self.assertEqual(json.loads(body), {"error": "unauthorized"})
+        self.assert_nothing_happened()
+
+    def test_411_writes_nothing_to_stdout_or_stderr(self):
+        with capture_all_output(self.tmp.name) as out:
+            status, _, body = self.head_only(
+                self.text_headers(extra=self.CHUNKED), after=CHUNK_BODY)
+            time.sleep(0.2)  # let the handler thread finish
+        self.assert_411(status, body)
+        self.assertEqual(out["stdout"], "")
+        self.assertEqual(out["stderr"], "")
+
+
 if __name__ == "__main__":
     unittest.main()
