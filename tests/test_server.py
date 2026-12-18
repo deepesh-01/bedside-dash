@@ -1959,5 +1959,545 @@ class PhoneSeenLanTests(ServerTestBase):
                 self.assertEqual(self.loopback_feed()["phone_seen"], t0)
 
 
+# ---------------------------------------------------------------------------
+# Plain-text notify body (T-025, spec from T-024 in tracking/BACKLOG.md).
+# A Content-Type starting with text/plain (any parameters, any case) makes
+# POST /api/notify read the body as lines: CRLF and CR become LF, bytes are
+# decoded as UTF-8 with errors="replace", line 1 is app, line 2 is title and
+# the rest is body. Everything after that is the JSON path's: limits, empty
+# ignored, dedupe, phone_seen, reply shape. Token, size and LAN rules come
+# before the body is read. A text body is never a ping.
+# ---------------------------------------------------------------------------
+
+TEXT_TYPES = ("text/plain", "text/plain; charset=utf-8",
+              "text/plain;charset=UTF-8", "TEXT/PLAIN", "Text/Plain",
+              "Text/Plain; Charset=utf-8", "TEXT/PLAIN; CHARSET=UTF-8",
+              "text/plain; format=flowed")
+# Anything that does not start with text/plain, plus no header at all (None).
+JSON_TYPES = (None, "application/json", "application/json; charset=utf-8",
+              "APPLICATION/JSON", "text/html", "text/csv",
+              "application/x-www-form-urlencoded", "application/octet-stream",
+              "application/json; note=text/plain")
+
+
+class TextNotifyBase(ServerTestBase):
+    """Store on a FakeClock so phone_seen, ts and dedupe are exact."""
+
+    START = 1_800_000_000.0
+
+    def setUp(self):
+        super().setUp()
+        self.clk = FakeClock(self.START)
+        self.srv.store = server.NotificationStore(cap=50, dedupe_seconds=10,
+                                                  clock=self.clk)
+
+    def post_text(self, data, ctype="text/plain", token=TOKEN,
+                  path="/api/notify", **kw):
+        """POST data as-is. ctype=None sends no Content-Type header."""
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        headers = {}
+        if ctype is not None:
+            headers["Content-Type"] = ctype
+        if token is not None:
+            headers["X-Bedside-Token"] = token
+        return self.request("POST", path, body=data, headers=headers, **kw)
+
+    def text_json(self, data, **kw):
+        status, _, raw = self.post_text(data, **kw)
+        self.assertEqual(status, 200, raw)
+        return json.loads(raw)
+
+    def stored(self, data, **kw):
+        """Post, check the reply is exactly {"ok": true, "id": n}, and
+        return the stored feed item."""
+        r = self.text_json(data, **kw)
+        self.assertEqual(set(r), {"ok", "id"}, r)
+        self.assertIs(r["ok"], True)
+        self.assertIsInstance(r["id"], int)
+        self.assertNotIsInstance(r["id"], bool)
+        items = self.feed()["items"]
+        self.assertTrue(items, "reply had an id but the feed is empty")
+        self.assertEqual(items[0]["id"], r["id"])
+        return items[0]
+
+    @staticmethod
+    def fields(item):
+        return (item["app"], item["title"], item["body"])
+
+    def assert_fields(self, data, want, **kw):
+        self.assertEqual(self.fields(self.stored(data, **kw)), want)
+
+    def tick(self, by=5.0):
+        self.clk.t += by
+        return self.clk.t
+
+    def assert_nothing_happened(self):
+        f = self.feed()
+        self.assertEqual(f["items"], [])
+        self.assertEqual(f["seq"], 0)
+        self.assertIsNone(f["phone_seen"])
+
+
+class TextNotifyContentTypeTests(TextNotifyBase):
+
+    def test_text_plain_with_params_and_any_case_parses_lines(self):
+        for i, ctype in enumerate(TEXT_TYPES):
+            with self.subTest(ctype=ctype):
+                self.assert_fields(
+                    "Chat\nTitle %d\nmade-up body" % i,
+                    ("Chat", "Title %d" % i, "made-up body"), ctype=ctype)
+        self.assertEqual(len(self.feed()["items"]), len(TEXT_TYPES))
+
+    def test_other_or_missing_type_still_parses_json(self):
+        for i, ctype in enumerate(JSON_TYPES):
+            with self.subTest(ctype=ctype):
+                obj = {"app": "Chat", "title": "JSON %d" % i,
+                       "body": "made up\nwith \"quotes\""}
+                self.assert_fields(json.dumps(obj),
+                                   ("Chat", "JSON %d" % i,
+                                    "made up\nwith \"quotes\""),
+                                   ctype=ctype)
+
+    def test_other_or_missing_type_rejects_line_body_as_bad_json(self):
+        for ctype in JSON_TYPES:
+            with self.subTest(ctype=ctype):
+                status, _, data = self.post_text("Chat\nTitle\nBody",
+                                                 ctype=ctype)
+                self.assertEqual(status, 400, data)
+                self.assertEqual(json.loads(data), {"error": "bad json"})
+        self.assert_nothing_happened()
+
+    def test_json_ping_unchanged_with_json_or_no_type(self):
+        for ctype in (None, "application/json",
+                      "application/json; charset=utf-8"):
+            with self.subTest(ctype=ctype):
+                t = self.tick()
+                self.assertEqual(self.text_json('{"ping": true}', ctype=ctype),
+                                 {"ok": True, "ping": True})
+                f = self.feed()
+                self.assertEqual(f["items"], [])
+                self.assertEqual(f["seq"], 0)
+                self.assertEqual(f["phone_seen"], t)
+
+
+class TextNotifyParseTests(TextNotifyBase):
+
+    def test_three_lines_are_app_title_body(self):
+        self.assert_fields("Chat\nAda\nSee you at noon",
+                           ("Chat", "Ada", "See you at noon"))
+
+    def test_body_keeps_newlines_quotes_and_backslashes(self):
+        body = ('line one\nhe said "hi" and \'bye\'\n'
+                '{"title": "not json"}\n\nback\\slash \\n stays literal')
+        self.assert_fields("Chat\nAda \"Q\" Lovelace\n" + body,
+                           ("Chat", "Ada \"Q\" Lovelace", body))
+
+    def test_crlf_becomes_lf(self):
+        self.assert_fields("Chat\r\nTitle\r\nb1\r\nb2\r\n\r\nb3",
+                           ("Chat", "Title", "b1\nb2\n\nb3"))
+
+    def test_lone_cr_becomes_lf(self):
+        self.assert_fields("Chat\rTitle\rb1\rb2\r\rb3",
+                           ("Chat", "Title", "b1\nb2\n\nb3"))
+
+    def test_mixed_line_endings(self):
+        self.assert_fields("Chat\r\nMixed\rb1\nb2\r\nb3\rb4",
+                           ("Chat", "Mixed", "b1\nb2\nb3\nb4"))
+        # CR then CRLF is two breaks; LF then CR is two breaks.
+        self.assert_fields("Chat\nPairs\nx\r\r\ny\n\rz",
+                           ("Chat", "Pairs", "x\n\ny\n\nz"))
+
+    def test_missing_lines_become_empty_strings(self):
+        cases = [
+            ("Chat\nTwo lines", ("Chat", "Two lines", "")),
+            ("Chat\nTrailing newline\n", ("Chat", "Trailing newline", "")),
+            ("\nNo app\nmade up", ("", "No app", "made up")),
+            ("Chat\n\nBody only", ("Chat", "", "Body only")),
+            ("\n\nJust a body", ("", "", "Just a body")),
+        ]
+        for data, want in cases:
+            with self.subTest(data=data):
+                self.assert_fields(data, want)
+
+    def test_one_line_or_empty_body_is_ignored_empty(self):
+        for data in ("OnlyApp", "OnlyApp\n", "", "\n", "\n\n", "\r\n\r\n",
+                     "Sys\n   \n \n\t ", "Sys\n\t\n\n\n"):
+            with self.subTest(data=data):
+                t = self.tick()
+                self.assertEqual(self.text_json(data),
+                                 {"ok": True, "ignored": True})
+                f = self.feed()
+                self.assertEqual(f["items"], [])
+                self.assertEqual(f["seq"], 0)
+                self.assertEqual(f["phone_seen"], t)
+
+    def test_lines_are_not_stripped(self):
+        # The spec splits on line breaks and says nothing about trimming,
+        # and the JSON path does not trim either.
+        self.assert_fields("  Chat \n\tTitle  \n  body  \n",
+                           ("  Chat ", "\tTitle  ", "  body  \n"))
+
+    def test_undecodable_bytes_replaced_not_400(self):
+        raw = b"App\xff\nTi\xfftle\nBo\xc3dy \xe9t\xe9 \xed\xa0\x80"
+        want = tuple(raw.decode("utf-8", "replace").split("\n", 2))
+        self.assertIn("\ufffd", want[2])
+        self.assert_fields(raw, want)
+        self.assertEqual(want[:2], ("App\ufffd", "Ti\ufffdtle"))
+
+    def test_truncated_multibyte_at_end_replaced(self):
+        raw = b"App\nCut\nends mid-char \xe4\xb8"
+        want = tuple(raw.decode("utf-8", "replace").split("\n", 2))
+        self.assert_fields(raw, want)
+
+    def test_charset_parameter_does_not_change_decoding(self):
+        # The spec says decode UTF-8, whatever parameters the type carries.
+        raw = b"Caf\xe9\nCaf\xc3\xa9\nmade up"
+        self.assert_fields(raw, ("Caf\ufffd", "Caf\u00e9", "made up"),
+                           ctype="text/plain; charset=iso-8859-1")
+
+    def test_valid_utf8_preserved(self):
+        self.assert_fields("Caf\u00e9 \u2615\n\u4e2d\u6587 title\n"
+                           "emoji \U0001F642 body\n\u00fcber",
+                           ("Caf\u00e9 \u2615", "\u4e2d\u6587 title",
+                            "emoji \U0001F642 body\n\u00fcber"))
+
+    def test_reply_and_item_shape_match_json_path(self):
+        t = self.tick()
+        it = self.stored("Chat\nShape\nmade up")
+        self.assertEqual(set(it), {"id", "app", "title", "body", "ts"})
+        self.assertIsInstance(it["ts"], float)
+        self.assertEqual(it["ts"], t)
+
+    def test_query_token_accepted(self):
+        it = self.stored("Chat\nBy query\nmade up", token=None,
+                         path="/api/notify?token=" + TOKEN)
+        self.assertEqual(self.fields(it), ("Chat", "By query", "made up"))
+
+
+class TextNotifyPipelineTests(TextNotifyBase):
+    """The parsed fields go through the same path as JSON fields."""
+
+    def test_field_limits_as_for_json(self):
+        self.assert_fields("a" * 100 + "\n" + "t" * 300 + "\n" + "b" * 2000,
+                           ("a" * 64, "t" * 200, "b" * 1000))
+
+    def test_limits_count_characters_and_body_newlines(self):
+        body = "\u00fc\n" * 700  # 1400 characters, newlines included
+        self.assert_fields("\u00e9" * 100 + "\n" + "\u4e2d" * 300 + "\n"
+                           + body,
+                           ("\u00e9" * 64, "\u4e2d" * 200, body[:1000]))
+
+    def test_values_at_limit_unchanged(self):
+        self.assert_fields("a" * 64 + "\n" + "t" * 200 + "\n" + "b" * 1000,
+                           ("a" * 64, "t" * 200, "b" * 1000))
+
+    def test_long_title_line_is_truncated_not_spilled_into_body(self):
+        self.assert_fields("Chat\n" + "t" * 250 + "\nshort",
+                           ("Chat", "t" * 200, "short"))
+
+    def check_dedupe(self, first, second):
+        r1 = first()
+        self.assertIn("id", r1)
+        self.tick(9.0)
+        self.assertEqual(second(), {"ok": True, "duplicate": True})
+        f = self.feed()
+        self.assertEqual(len(f["items"]), 1)
+        self.assertEqual(f["seq"], 1)
+        self.tick(2.0)  # 11 s after the first
+        self.assertIn("id", second())
+        self.assertEqual(len(self.feed()["items"]), 2)
+
+    OBJ = {"app": "Chat", "title": "Same \"one\"",
+           "body": "two\nlines with \"quotes\""}
+    TEXT = 'Chat\nSame "one"\ntwo\nlines with "quotes"'
+
+    def test_dedupe_text_then_json(self):
+        self.check_dedupe(lambda: self.text_json(self.TEXT),
+                          lambda: self.notify_json(self.OBJ))
+
+    def test_dedupe_json_then_text(self):
+        self.check_dedupe(lambda: self.notify_json(self.OBJ),
+                          lambda: self.text_json(self.TEXT))
+
+    def test_dedupe_text_lf_then_text_crlf(self):
+        crlf = self.TEXT.replace("\n", "\r\n")
+        self.check_dedupe(lambda: self.text_json(self.TEXT),
+                          lambda: self.text_json(crlf, ctype="TEXT/PLAIN"))
+
+    def test_different_text_is_not_a_duplicate(self):
+        self.assertIn("id", self.text_json(self.TEXT))
+        self.assertIn("id", self.text_json(self.TEXT + " "))
+        self.assertEqual(len(self.feed()["items"]), 2)
+
+    def test_phone_seen_touched_on_every_text_outcome(self):
+        steps = [
+            ("stored", "Chat\nSeen\nmade up", "id", 1),
+            ("duplicate", "Chat\nSeen\nmade up", "duplicate", 1),
+            ("ignored", "Sys", "ignored", 1),
+            ("ping-looking", '{"ping": true}', "ignored", 1),
+            ("undecodable", b"Chat\nSeen \xff\nmade up", "id", 2),
+        ]
+        last = None
+        for name, data, key, seq in steps:
+            with self.subTest(step=name):
+                t = self.tick(1.0)
+                self.assertIn(key, self.text_json(data))
+                f = self.feed()
+                self.assertEqual(f["phone_seen"], t)
+                self.assertEqual(f["seq"], seq)
+                if last is not None:
+                    self.assertGreater(f["phone_seen"], last)
+                last = f["phone_seen"]
+
+    def test_text_ping_body_is_not_a_ping(self):
+        # One line, so app is the string '{"ping": true}' and title and body
+        # are empty: the spec makes this an ignored empty item, not a ping.
+        for ctype in ("text/plain", "text/plain; charset=utf-8",
+                      "TEXT/PLAIN"):
+            for data in ('{"ping": true}', '{"ping": true}\n',
+                         '{"ping": true}\r\n', '{"ping":true}'):
+                with self.subTest(ctype=ctype, data=data):
+                    t = self.tick()
+                    r = self.text_json(data, ctype=ctype)
+                    self.assertNotIn("ping", r)
+                    self.assertEqual(r, {"ok": True, "ignored": True})
+                    f = self.feed()
+                    self.assertEqual(f["items"], [])
+                    self.assertEqual(f["seq"], 0)
+                    self.assertEqual(f["phone_seen"], t)
+
+    def test_text_ping_line_with_title_is_stored_as_app(self):
+        it = self.stored('{"ping": true}\nHeartbeat\nmade up')
+        self.assertEqual(self.fields(it),
+                         ('{"ping": true}', "Heartbeat", "made up"))
+        self.assertEqual(self.feed()["seq"], 1)
+
+    def test_text_ping_does_not_change_json_ping(self):
+        self.text_json('{"ping": true}')
+        self.assertEqual(self.notify_json({"ping": True}),
+                         {"ok": True, "ping": True})
+        self.assertEqual(self.feed()["seq"], 0)
+
+
+class TextNotifyRejectTests(TextNotifyBase):
+
+    BIG = "A\nT\n" + "y" * (16 * 1024)
+
+    def test_bad_or_missing_token_is_401_whatever_the_text(self):
+        bodies = [
+            ("normal", "Chat\nTitle\nmade up"),
+            ("undecodable", b"\xff\xfe\x00\nTi\xc3\n\xed\xa0\x80"),
+            ("ping-looking", '{"ping": true}'),
+            ("empty", ""),
+            ("too large", self.BIG),
+        ]
+        tokens = [
+            ("missing", {"token": None}),
+            ("wrong", {"token": "nope"}),
+            ("empty", {"token": ""}),
+            ("wrong query", {"token": None,
+                             "path": "/api/notify?token=nope"}),
+        ]
+        for bname, data in bodies:
+            for tname, kw in tokens:
+                for ctype in ("text/plain", "TEXT/PLAIN; charset=utf-8"):
+                    with self.subTest(body=bname, token=tname, ctype=ctype):
+                        self.tick()
+                        status, _, raw = self.post_text(data, ctype=ctype,
+                                                        **kw)
+                        self.assertEqual(status, 401, raw)
+                        self.assertEqual(json.loads(raw),
+                                         {"error": "unauthorized"})
+        self.assert_nothing_happened()
+
+    def test_413_above_16_kib(self):
+        self.assertEqual(len(self.BIG.encode()), 16 * 1024 + 4)
+        for ctype in ("text/plain", "Text/Plain; charset=UTF-8"):
+            with self.subTest(ctype=ctype):
+                status, _, raw = self.post_text(self.BIG, ctype=ctype)
+                self.assertEqual(status, 413, raw)
+        self.assert_nothing_happened()
+
+    def test_413_one_byte_over(self):
+        data = "A\nT\n" + "y" * (16 * 1024 + 1 - 4)
+        self.assertEqual(len(data.encode()), 16 * 1024 + 1)
+        status, _, raw = self.post_text(data)
+        self.assertEqual(status, 413, raw)
+        self.assert_nothing_happened()
+
+    def test_exactly_16_kib_accepted_and_truncated(self):
+        data = "A\nT\n" + "y" * (16 * 1024 - 4)
+        self.assertEqual(len(data.encode()), 16 * 1024)
+        self.assert_fields(data, ("A", "T", "y" * 1000))
+
+    def headers_then_wait(self, token, length, partial=b"Chat\nTi"):
+        """Send the headers and only part of the body, keep the socket open,
+        and return the status if a reply arrives within 3 s, else None.
+        A server that reads the body before deciding has to wait for bytes
+        that never come, so it cannot answer in time."""
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+        self.addCleanup(s.close)
+        head = ("POST /api/notify HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n"
+                "Content-Type: text/plain; charset=utf-8\r\n%s"
+                "Content-Length: %d\r\n\r\n"
+                % (self.port,
+                   "X-Bedside-Token: %s\r\n" % token if token else "",
+                   length))
+        s.sendall(head.encode() + partial)
+        s.settimeout(3.0)
+        buf = b""
+        try:
+            while b"\r\n\r\n" not in buf:
+                c = s.recv(65536)
+                if not c:
+                    break
+                buf += c
+        except socket.timeout:
+            return None
+        return _status_of(buf)
+
+    def test_401_decided_before_body_is_read(self):
+        for token in (None, "nope"):
+            with self.subTest(token=token):
+                self.assertEqual(self.headers_then_wait(token, 200), 401)
+        self.assert_nothing_happened()
+
+    def test_413_decided_before_body_is_read(self):
+        self.assertEqual(self.headers_then_wait(TOKEN, 16 * 1024 + 1), 413)
+        self.assert_nothing_happened()
+
+    def test_413_with_bad_token_is_401(self):
+        self.assertEqual(self.headers_then_wait("nope", 16 * 1024 + 1), 401)
+        self.assert_nothing_happened()
+
+
+class TextNotifyOtherRoutesTests(TextNotifyBase):
+
+    def test_loopback_dismiss_and_clear_still_read_json(self):
+        # text/plain changes /api/notify only.
+        a1 = self.stored("A\none\nmade up")["id"]
+        a2 = self.stored("A\ntwo\nmade up")["id"]
+        b1 = self.stored("B\nthree\nmade up")["id"]
+        hdr = {"Content-Type": "text/plain"}
+        status, _, data = self.request(
+            "POST", "/api/notifications/dismiss",
+            body=json.dumps({"id": a2}), headers=hdr)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(json.loads(data), {"ok": True})
+        status, _, data = self.request(
+            "POST", "/api/notifications/clear",
+            body=json.dumps({"app": "B", "upto": b1}), headers=hdr)
+        self.assertEqual(status, 200, data)
+        self.assertEqual([it["id"] for it in self.feed()["items"]], [a1])
+        status, _, data = self.request(
+            "POST", "/api/notifications/clear", body="A\nnot json",
+            headers=hdr)
+        self.assertEqual(status, 400, data)
+        self.assertEqual([it["id"] for it in self.feed()["items"]], [a1])
+
+    def test_text_plain_get_or_other_method_on_notify_404(self):
+        for method in ("GET", "PUT"):
+            with self.subTest(method=method):
+                status, _, data = self.request(
+                    method, "/api/notify", body="Chat\nsneak\nmade up",
+                    headers={"Content-Type": "text/plain",
+                             "X-Bedside-Token": TOKEN})
+                self.assertEqual(status, 404, data)
+        self.assert_nothing_happened()
+
+
+class TextNotifyLanTests(TextNotifyBase):
+    bind = "0.0.0.0"
+
+    def setUp(self):
+        self.lan = lan_ipv4()
+        if not self.lan:
+            self.skipTest("no non-loopback IPv4 address on this machine")
+        super().setUp()
+        self.connect_addr = self.lan
+
+    def loopback_feed(self):
+        status, _, data = self.request("GET", "/api/notifications",
+                                       addr="127.0.0.1")
+        self.assertEqual(status, 200, data)
+        return json.loads(data)
+
+    feed = loopback_feed  # the LAN address would get 403 on the feed
+
+    def test_lan_text_notify_with_token_stored(self):
+        t = self.tick()
+        status, _, data = self.post_text(
+            "Phone\nFrom LAN\nline \"one\"\r\nline two",
+            host="%s:%d" % (self.lan, self.port))
+        self.assertEqual(status, 200, data)
+        r = json.loads(data)
+        self.assertEqual(set(r), {"ok", "id"})
+        f = self.loopback_feed()
+        self.assertEqual([(it["app"], it["title"], it["body"])
+                          for it in f["items"]],
+                         [("Phone", "From LAN", "line \"one\"\nline two")])
+        self.assertEqual(f["phone_seen"], t)
+
+    def test_lan_text_notify_without_token_401(self):
+        for token in (None, "nope"):
+            with self.subTest(token=token):
+                status, _, _ = self.post_text("Phone\nx\ny", token=token)
+                self.assertEqual(status, 401)
+        f = self.loopback_feed()
+        self.assertEqual(f["items"], [])
+        self.assertIsNone(f["phone_seen"])
+
+    def test_lan_text_type_on_loopback_routes_still_403(self):
+        keep = self.stored("Phone\nkeep\nmade up", addr="127.0.0.1")["id"]
+        hdrs = {"Content-Type": "text/plain", "X-Bedside-Token": TOKEN}
+        for host in ("127.0.0.1:%d" % self.port,
+                     "%s:%d" % (self.lan, self.port)):
+            for method, path, body in (
+                    ("GET", "/api/notifications", None),
+                    ("POST", "/api/notifications/dismiss",
+                     json.dumps({"id": keep})),
+                    ("POST", "/api/notifications/clear", "{}"),
+                    ("POST", "/api/notifications/clear", "Phone\nx\ny")):
+                with self.subTest(host=host, method=method, path=path,
+                                  body=body):
+                    status, _, data = self.request(method, path, body=body,
+                                                   headers=hdrs, host=host)
+                    self.assertEqual(status, 403, data)
+        self.assertEqual([it["id"] for it in self.loopback_feed()["items"]],
+                         [keep])
+
+
+class TextNotifyNoEchoTests(TextNotifyBase):
+
+    def test_text_content_never_in_reply_or_output(self):
+        marker = "ZQXTEXT" + uuid.uuid4().hex
+        replies = {}
+        with capture_all_output(self.tmp.name) as out:
+            m = marker.encode()
+            for name, data, kw in (
+                    ("stored", b"App" + m + b"\nT" + m + b"\nB" + m, {}),
+                    ("duplicate", b"App" + m + b"\nT" + m + b"\nB" + m, {}),
+                    ("ignored", m, {}),
+                    ("undecodable", b"\xff" + m + b"\n\xc3" + m + b"\n" + m,
+                     {}),
+                    ("bad token", b"A\n" + m + b"\n" + m, {"token": "nope"}),
+                    ("no token", b"A\n" + m + b"\n" + m, {"token": None}),
+                    ("too big", b"A\n" + m + b"\n" + m * 600, {}),
+                    ("json type", b"A\n" + m + b"\n" + m,
+                     {"ctype": "application/json"})):
+                status, hdrs, body = self.post_text(data, **kw)
+                replies[name] = (status, body)
+            time.sleep(0.3)  # let handler threads finish
+        self.assertEqual(replies["stored"][0], 200)
+        self.assertIn("T" + marker,
+                      [it["title"] for it in self.feed()["items"]])
+        for name, (status, body) in replies.items():
+            with self.subTest(case=name):
+                self.assertNotIn(marker.encode(), body)
+        self.assertEqual(out["stdout"], "")
+        self.assertEqual(out["stderr"], "")
+
+
 if __name__ == "__main__":
     unittest.main()

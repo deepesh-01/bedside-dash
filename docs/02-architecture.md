@@ -78,6 +78,16 @@ LAN route. Any client may call it, and it needs the token:
   `{"ok": true, "ping": true}`. If title and body are both empty after stripping whitespace (Android 16 posts empty
   group summaries), it is not stored and the reply is `{"ok": true, "ignored": true}`.
   Otherwise the reply is `{"ok": true, "id": n}`.
+  Plain-text form (T-024): when Content-Type starts with `text/plain` (any case, any
+  parameters), the body is read as lines instead of JSON. It is decoded as UTF-8 with
+  undecodable bytes replaced (a charset parameter is ignored), CRLF and lone CR become LF,
+  line 1 is app, line 2 is title, and everything after the second line break is body,
+  line breaks included. Missing lines are `""`, and nothing is trimmed. The fields then
+  follow exactly the JSON rules above (limits, empty-ignored, dedupe across both forms,
+  `phone_seen`, reply shape). A text body is never a ping. Token, 401 and 413 are decided
+  before the body is read, as for JSON. MacroDroid uses this form because it inserts
+  notification text into a body unescaped, which would break a hand-written JSON body. A
+  title containing a line break shifts the rest into body.
 - Any other method or route returns 404 to non-loopback clients.
 
 LAN connection limits. These exist so a device on the WiFi cannot starve the dashboard or the

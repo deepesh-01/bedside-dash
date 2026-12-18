@@ -870,7 +870,7 @@ Contract every task builds against: the "Interface contract" section of
   body unescaped, so a quote or line break in a notification breaks a hand-written JSON body,
   and its dictionary/JSON-encoding steps cannot be generated reliably from outside the app.
   Known limit: a title containing a line break shifts the rest into body.
-  Owner: feed-server. State: in-review. Depends on: nothing.
+  Owner: feed-server. State: done (2026-12-18). Depends on: nothing.
   Touches: `server.py` only.
   Done when: curl with text/plain stores the right app/title/body (including a body with
   newlines and quotes, CRLF input, one-line and two-line bodies, non-UTF-8 bytes), JSON
@@ -886,13 +886,36 @@ Contract every task builds against: the "Interface contract" section of
   LAN 403 not re-tested from the LAN IP because this run was bound to 127.0.0.1 as instructed;
   the guard code was not touched.
 
-- **T-025** — Tests for T-024. Owner: test-runner. State: in-progress. Depends on: T-024.
+- **T-025** — Tests for T-024. Owner: test-runner. State: done (2026-12-18). Depends on: T-024.
   Touches: `tests/test_server.py`.
   Done when: tests cover each T-024 rule (content-type matching incl. charset and case, the
   line split, CRLF/CR, missing lines, newlines and quotes in body, undecodable bytes, limits,
   empty ignored, dedupe, phone_seen, token and 401 before parsing, 413 before parsing, LAN
   403 unchanged, a text body "{\"ping\": true}" is stored or ignored as text, never a ping,
   JSON path unchanged) and each new test fails against at least one mutant.
+  Notes 2026-12-18 (test-runner): added 43 tests in 7 TextNotify* classes in
+  tests/test_server.py, written from the T-024 spec. Full suite on server.py with T-024:
+  Ran 145 tests, OK, 0 skipped. 34 mutants of server.py were built in a scratch dir (the
+  real file was not edited). Every new test fails against at least one of them. One
+  mutant (missing lines padded with None) is equivalent, because normalize() maps None to
+  "". Spec readings the tests enforce: a one-line text body of {"ping": true} is an
+  ignored empty item (reply {"ok": true, "ignored": true}, seq unchanged, phone_seen
+  updated), not stored and not a ping. Lines are not stripped, so a trailing newline stays
+  in body. A charset parameter does not change the UTF-8 decode. CR followed by CRLF counts
+  as two breaks. Not tested because the spec is unclear: whether a type such as
+  "text/plainx" counts as "starting with text/plain".
+  Review 2026-12-18 (privacy-reviewer, T-024 and T-025 together): PASS. 401 and 413 decided
+  before any body byte (raw-socket probes); no echo, no logging, no disk writes; hostile
+  bodies (16 KiB of LF or CR, 8190 CRLFs, NULs, invalid UTF-8, 40 concurrent posts) handled;
+  JSON, ping, dismiss and clear unchanged. 19 reviewer mutants: 18 caught, 1 equivalent.
+  Ran 145, OK three times and once under 8-core load. MINOR filed as T-027.
+
+- **T-027** — Chunked text/plain notify is silently ignored (MINOR from the T-024 review). A
+  text/plain POST with no Content-Length (chunked) gets 200 {"ok": true, "ignored": true},
+  body unread, phone_seen updated; the same request as JSON gets 400. Fix: 411 (or 400) when
+  a text body has no Content-Length. Unlikely in practice (MacroDroid's OkHttp sends a length
+  for string bodies). Owner: feed-server, tests by test-runner. State: todo.
+  Touches: `server.py`, `tests/test_server.py`.
 
 - **T-026** — Generate the MacroDroid macros as importable files (orchestrator, with the user).
   Built from the user's own export of a test macro (HttpRequestAction schema taken from it).

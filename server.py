@@ -339,11 +339,8 @@ class Handler(BaseHTTPRequestHandler):
             body = f.read()
         self._send(200, body, ctype)
 
-    def _read_json(self):
-        """Read and parse the body as a JSON object, or raise BadRequest.
-
-        Messages are fixed strings: nothing from the body is ever echoed.
-        """
+    def _read_raw(self):
+        """Read the body bytes after the length checks, or raise BadRequest."""
         n = self._body_left
         if n < 0:
             raise BadRequest(400, "bad length")
@@ -351,6 +348,30 @@ class Handler(BaseHTTPRequestHandler):
             raise BadRequest(413, "too large")
         data = self.rfile.read(n)
         self._body_left = 0
+        return data
+
+    def _is_text(self):
+        ctype = self.headers.get("Content-Type") or ""
+        return ctype.strip().lower().startswith("text/plain")
+
+    def _read_text(self):
+        """Parse a text/plain notify body as lines: app, title, then body.
+
+        MacroDroid pastes notification text in unescaped, so a quote or a
+        line break would break JSON. The body keeps its own line breaks.
+        """
+        text = self._read_raw().decode("utf-8", "replace")
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        parts = text.split("\n", 2)
+        parts += [""] * (3 - len(parts))
+        return {"app": parts[0], "title": parts[1], "body": parts[2]}
+
+    def _read_json(self):
+        """Read and parse the body as a JSON object, or raise BadRequest.
+
+        Messages are fixed strings: nothing from the body is ever echoed.
+        """
+        data = self._read_raw()
         try:
             req = json.loads(data.decode())
         except (ValueError, RecursionError):
@@ -458,12 +479,14 @@ class Handler(BaseHTTPRequestHandler):
     def _notify(self):
         if not self._token_ok():
             raise BadRequest(401, "unauthorized")
-        req = self._read_json()
+        text = self._is_text()
+        req = self._read_text() if text else self._read_json()
         # Past the token and the parse, this is the phone: duplicates, empties
         # and pings all count as signs of life.
         self.server.store.touch()
-        # Heartbeat. Only a JSON true counts, so "true" or 1 stays an item.
-        if req.get("ping") is True:
+        # Heartbeat. Only a JSON true counts, so "true" or 1 stays an item,
+        # and a text body is never a ping.
+        if not text and req.get("ping") is True:
             self._json(200, {"ok": True, "ping": True})
             return
         app, title, body = normalize(req)
