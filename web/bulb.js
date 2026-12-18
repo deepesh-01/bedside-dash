@@ -29,30 +29,65 @@ function setStatus(el, text, ok) { el.textContent = text; }
 // music colour packets wake an off bulb.
 let gen = 0;            // bumps on every setPilot, so an older getPilot reply can't undo it
 let pending = 0;        // setPilots awaiting a reply; no getPilot is sent or believed meanwhile
-let want;               // power state the user last asked for
+let want;               // power state the user asked for, until a getPilot has judged it
+let wantAt = 0;         // when the user asked for it
+let retries = 0;        // power resends since that tap
+let expect = {};        // fields sent since the last judged getPilot, for checking failures
 let failed = "";        // message held back until the follow-up getPilot says it didn't work
 let failedPower = false;  // whether a power command was among the failures
 let unsure = false;     // a setPilot went out since the last getPilot we believed
+let keepMsg = 0;        // a failure message stays up until at least this time
 let queue = Promise.resolve();  // setPilots go out one at a time, in tap order
 
+const REFUSED = "Bulb refused that.";
+
+// Any reply from the bulb, even an error, shows it is there. Every unanswered
+// getPilot counts towards offline, whichever check sent it.
 async function post(params, method) {
+  let j = {};
   try {
     const r = await fetch("/api/cmd", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({ip: bulb.ip, params, method})
     });
-    if (r.ok) return (await r.json()) || {};
+    if (r.ok) j = (await r.json()) || {};
   } catch (e) {}
-  return {};
+  if (j.result || j.error) heard();
+  else if (method === "getPilot") missed();
+  return j;
 }
 
-async function cmd(params, method) {
+// Failure messages stay readable: a routine sync won't clear one for 4 s.
+function say(m) {
+  keepMsg = performance.now() + 4000;
+  setStatus($("msg"), m);
+}
+
+// Scene, white and colour are separate bulb modes; a later one replaces the others.
+function note(p) {
+  if ("sceneId" in p || "temp" in p || "r" in p) {
+    ["sceneId", "temp", "r", "g", "b", "speed"].forEach(k => delete expect[k]);
+  }
+  Object.assign(expect, p);
+}
+
+// Whether the bulb shows something other than the fields we sent. Speed is only
+// reported while a scene runs, and nothing but power can be judged while it's off.
+function wrongFields(s) {
+  if (!s.state) return false;
+  return ["sceneId", "temp", "r", "g", "b", "dimming", "speed"].some(k =>
+    expect[k] !== undefined && (k !== "speed" || s.speed !== undefined) && s[k] !== expect[k]);
+}
+
+async function cmd(params, method, resend) {
   if (!bulb) return;
   if (method && method !== "setPilot") return post(params, method);
   gen++; pending++; unsure = true;
+  note(params);
   if (params.state !== undefined) {
     want = !!params.state;
+    if (!resend) { wantAt = performance.now(); retries = 0; }
     if (want) paintPower(true); else showPower(false);  // instant; "on" waits for getPilot
   }
   const j = await (queue = queue.then(() => post(params, "setPilot")));
@@ -60,39 +95,139 @@ async function cmd(params, method) {
   if (j.result) setStatus($("msg"), "");
   else {
     if (params.state !== undefined) { bulbOn = false; failedPower = true; }  // unknown: off for music
-    failed = j.error ? "Bulb refused that." : "Bulb didn't answer.";
+    if (j.error) {               // the bulb said no: tell the user now
+      failed = REFUSED;
+      say(REFUSED);
+    } else if (failed !== REFUSED) failed = "Bulb didn't answer.";
   }
   if (!pending) sync();   // the authoritative read, after the last setPilot settles
   return j;
 }
 
+// The follow-up getPilot has been judged: forget what was asked.
+function settled() {
+  failed = ""; failedPower = false; unsure = false; want = undefined; expect = {};
+}
+
 // One getPilot at a time. A request made while one is in flight runs once after it.
+// An unanswered getPilot is asked again shortly; if the bulb stays silent, the next
+// check follows soon after, so offline shows within about 15 s.
 let syncing = false, syncAgain = false;
 async function sync(tries) {
   tries = tries || 0;
   if (!bulb || pending) return;   // the last setPilot to settle calls sync() itself
+  if (offline && !unsure) return; // recover() looks for the bulb; only a tap's follow-up runs
   if (syncing) { syncAgain = true; return; }
   syncing = true;
   const g = gen;
   const j = await post({}, "getPilot");
   syncing = false;
+  const answered = !!(j.result || j.error);
   if (g === gen && !pending) {    // no setPilot went out meanwhile, so the reply is current
     if (j.result) {
-      reflect(j.result);
-      const wrong = failed && failedPower && !!j.result.state !== want;
-      setStatus($("msg"), wrong ? failed : "");
-      failed = ""; failedPower = false; unsure = false;
-    } else if (unsure && tries < 2) {    // the check went unanswered: ask again shortly
-      setTimeout(() => sync(tries + 1), 300);
-    } else if (unsure) {          // still unknown: show power as music treats it
-      if (failed || bulbOn !== shownOn) {
-        showPower(false);
-        setStatus($("msg"), failed || "Bulb didn't answer.");
+      const s = j.result;
+      const wrongPower = want !== undefined && !!s.state !== want;
+      if (wrongPower && retries < 2 && performance.now() - wantAt < 3000) {
+        // A lost request packet, or a music packet that landed after an off. Ask
+        // again rather than show the wrong state; its follow-up judges again.
+        retries++;
+        cmd({state: want}, undefined, true);
+      } else {
+        reflect(s);
+        powerKnown = true;
+        let m = "";
+        if (wrongPower && (failedPower || retries)) m = failed || "Bulb didn't change.";
+        else if (failed && !musicOn && wrongFields(s)) m = failed;
+        if (m) say(m);
+        else if (performance.now() > keepMsg) setStatus($("msg"), "");
+        settled();
       }
-      failed = ""; failedPower = false; unsure = false;
+    } else if (tries < (unsure ? 2 : 1)) {   // the check went unanswered: ask again shortly
+      setTimeout(() => sync(tries + 1), 300);
+    } else {
+      if (unsure) {               // still unknown: show power as music treats it
+        if (failed || bulbOn !== shownOn) {
+          showPower(false);
+          say(failed || "Bulb didn't answer.");
+        }
+        settled();
+      }
+      if (!answered) soon();
     }
   }
   if (syncAgain) { syncAgain = false; sync(); }
+}
+
+// While music runs, the periodic sync is paused, so only check the bulb still answers.
+async function probe(tries) {
+  const j = await post({}, "getPilot");
+  if (j.result || j.error) return;
+  if (!tries) setTimeout(() => probe(1), 300);
+  else soon();
+}
+
+// ---- Offline: after 6 unanswered getPilots in a row, dim the dot and look again ----
+let misses = 0, offline = false, recovering = false;
+// False from going offline until a believed getPilot shows power again. Until then
+// check() reads power with sync(), even while music runs, so music can drive again.
+let powerKnown = true;
+function heard() {
+  misses = 0;
+  if (offline) online();
+}
+function missed() {
+  if (offline) return;
+  if (++misses >= 6) goOffline();
+}
+function soon() {
+  if (!offline) setTimeout(check, 500);   // look again soon, so a dead bulb shows within ~15 s
+}
+function showWho() {
+  $("who").textContent = bulb.ip + (bulb.module ? "  ·  " + bulb.module : "");
+}
+function goOffline() {
+  offline = true; powerKnown = false;
+  showPower(false);   // power unknown: off for music, so music stops driving
+  settled();
+  setStatus($("msg"), "");
+  $("dot").classList.remove("ok");
+  $("dot").classList.add("lost");
+  $("who").textContent = "Bulb not responding";
+  recover();
+}
+function online() {
+  offline = false; misses = 0;
+  $("dot").classList.remove("lost");
+  $("dot").classList.add("ok");
+  showWho();
+  setStatus($("msg"), "");
+  sync();   // a real getPilot decides power, and so whether music drives again
+}
+// Ask the last IP directly, then broadcast, in case the bulb came back on a new IP.
+// Rounds repeat 2 s apart until the bulb answers.
+async function recover() {
+  if (!offline || recovering) return;
+  recovering = true;
+  try {
+    const j = await post({}, "getPilot");   // a reply brings the page back online
+    if (j.result || j.error) return;
+    let list = [];
+    try { list = await (await fetch("/api/discover")).json(); } catch (e) {}
+    if (!offline || !Array.isArray(list) || !list.length) return;
+    bulb = list.find(b => b.mac && b.mac === bulb.mac) || list[0];
+    heard();
+  } finally {
+    recovering = false;
+    if (offline) setTimeout(recover, 2000);
+  }
+}
+
+function check() {
+  if (!bulb || offline) return;   // recover() runs its own rounds while offline
+  // During music only a liveness probe, unless power is still unknown after recovery.
+  // A lost reply then reads again via soon(), at the same pace as offline detection.
+  if (musicOn && powerKnown) probe();
+  else sync();
 }
 
 // Fire-and-forget: no await, no reply wait. Used by music sync.
@@ -153,7 +288,7 @@ async function runScan(auto) {
   $("controls").classList.remove("disabled");
   $("scancard").hidden = true;   // scan card only shows while searching
   $("dot").classList.add("ok");
-  $("who").textContent = bulb.ip + (bulb.module ? "  ·  " + bulb.module : "");
+  showWho();
   setStatus($("scanmsg"), list.length > 1 ? (list.length + " bulbs, using first") : "Connected");
   reflect(bulb);
 }
@@ -164,8 +299,9 @@ runScan(true);
 autoTimer = setInterval(() => runScan(true), 4000);
 
 // Light periodic sync so changes from the WiZ app or wall switch show up.
-// Paused during music sync, which drives rgb and dimming constantly.
-setInterval(() => { if (bulb && !musicOn) sync(); }, 5000);
+// Paused during music sync, which drives rgb and dimming constantly; then it only
+// checks that the bulb answers. While offline it looks for the bulb instead.
+setInterval(check, 5000);
 
 ["dim", "temp"].forEach(id => $(id).addEventListener("pointerdown", () => held = $(id)));
 ["pointerup", "pointercancel"].forEach(t => window.addEventListener(t, () => held = null));

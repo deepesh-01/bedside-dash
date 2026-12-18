@@ -191,6 +191,7 @@ body {
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%;
        background: var(--off); margin-right: 8px; vertical-align: middle; }
 .dot.ok { background: var(--on); }
+.dot.lost { background: var(--dim); }   /* bulb stopped answering: quiet, not alarming */
 
 .card { background: var(--raise); border: 1px solid var(--line);
         border-radius: 14px; padding: 14px; }

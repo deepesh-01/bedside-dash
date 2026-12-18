@@ -391,7 +391,7 @@ Contract every task builds against: the "Interface contract" section of
   responding". Restart auto-scan, so the bulb is found again if it comes back or changes IP.
   When it answers again, return to normal with no leftover message. Requirement 5: bulb
   control must keep working.
-  Owner: screen-builder. State: in-progress. Depends on: T-011.
+  Owner: screen-builder. State: done (2026-12-18). Depends on: T-011.
   Touches: `web/bulb.js`.
   Also, from the T-011 re-review:
   (a) Bounded power retry. When the follow-up getPilot shows a power state other than the one
@@ -507,6 +507,76 @@ Contract every task builds against: the "Interface contract" section of
   user's request (the bulb was being moved, then the user needed the light off). No verdict.
   Restart it from scratch next session with the bulb free to switch. The rework-3 work is
   uncommitted in web/bulb.js and web/style.css and backed up locally on wip/t014.
+  Redo on main (2026-12-18, screen-builder): the wip/t014 changes (9f51625, aa8d682 on
+  597f329) were applied to the main working tree with `git apply` (clean, no conflicts),
+  uncommitted, branch main; wip/t014 untouched. cmdFast, startMusic and stopMusic are
+  byte-identical to main, and `grep -rn keepalive web/` is empty. Against wip/t014 the only
+  bulb.js change is the second-finding fix below; style.css adds only `.dot.lost`.
+  Second finding from T-022 fixed: a new `powerKnown` flag goes false in goOffline() and
+  true when sync() reflects a believed getPilot. check() now probes during music only while
+  powerKnown is true; otherwise it runs sync(), which reflects. A lost reply after recovery
+  is read again through the existing retry and soon() path (one getPilot in flight, back to
+  back at worst, about 40 a minute), and 6 misses send the page offline again, so it falls
+  back to recover()'s 10 a minute. Nothing new runs while offline.
+  False offline under music load: not reachable on a healthy bulb here. Direct to the bulb
+  through the test server: 0 of 94 getPilots lost idle, 0 of 284 lost with 904 colour
+  sends at 8/s. In the browser, the 5-minute music run below had 61 of 61 probes answered
+  (max consecutive misses 0). The threshold was left at 6.
+  Verified on the real bulb (<bulb LAN IP>), own server on port 18437 bound to 127.0.0.1
+  (pre-fix copy on 18438), headless Brave with --use-mock-keychain and a fake mic,
+  harness in this run's scratchpad t014m/py/:
+  Second finding: pre-fix code with every getPilot reply lost for 3.4 s after recovery:
+  probes answered every 5 s but music never resumed in 60 s (reproduced twice). Fixed code:
+  music resumed 4.6 s after recovery (3.4 s window), 3.1 s (2 replies lost), 7.8 s (5
+  lost), 20.3 s (8 lost: offline once more, then recovered), 15 sends per 2 s after each.
+  Silent IP: 127.0.0.1 offline at 13.8 s without music, 12.6 s with music; dead LAN IP
+  7.5 s and 6.2 s; every reply lost 12.7 s and 14.7 s. Grey dot, "Bulb not responding",
+  empty #msg each time. Offline getPilot rate: 10/min (127.0.0.1), 11/min (with music),
+  13/min (dead LAN IP, which fails fast, so rounds are shorter), 10/min (all lost).
+  0 music packets in 60 s offline. Recovery: same IP 0.7 s and 0.9 s; through discovery
+  37.9 s and 5.7 s (/api/discover often returns []); after all-lost 2.6 s. With music,
+  bulbOn true 0.9 s and 5.7 s after recovery, then 15 sends per 2 s. Two power taps after
+  each recovery matched the bulb, no message (8 of 8). A silent tap while offline (setPilot
+  and every getPilot lost) showed OFF with "Bulb didn't answer." at 6.7 s and stayed
+  offline, then 11 getPilots in 60 s.
+  Power retry: dropped OFF 3 of 3 and dropped ON 3 of 3 ended right, no message. A colour
+  packet sent together with the OFF during music: 5 of 5 ended off with 0 music packets.
+  Failure messages: dropped scene, speed and temp each showed "Bulb didn't answer.";
+  refused speed showed "Bulb refused that." at 0.18 s; scene or speed applied with its
+  reply lost set no message; applied scene and temp set none.
+  T-011 regressions: 31 of 31 PASS. Off/on x3, off during a scene, external off and on seen
+  at 3.7 s and 4.7 s, dimming, temp, colour, warm preset, held slider kept and followed
+  after release. With music: off tap 4 of 4, two of them with the reply lost; bulb off at
+  0.6 s and 3 s with 0 packets after the tap, then back on within 1.4 s; double tap 5 of 5;
+  stopMusic settled to 3000 K at 60%.
+  5-minute music run: 151 two-second windows, 15 sends in every one (min 15, max 15), 2280
+  sent, 2280 ok, 0 failed, 20 distinct bulb colours in 30 direct reads, 0 offline flips.
+  0 JS exceptions in every run. The only console error is a 404 for favicon.ico.
+  noScroll true while offline at 1280x800 and 1920x1080 (screenshots in t014m/).
+  Open edge, not fixed (outside this task): with the colour packet sent only after the
+  OFF's reply, so it races the follow-up getPilot, 4 of 5 ended off. In the fifth, the
+  follow-up read the bulb before the packet woke it. The page then showed OFF with no
+  message while the bulb was on. With music on, probes do not reflect, so this stays until
+  music stops. Without music, the 5 s sync corrects it.
+  Run incident: an early harness run crashed and left a headless page with music on, driving
+  the bulb from about 12:50 to 13:01. Two FAILs taken in that window were discarded and
+  every scenario was rerun after it was killed. The harness now always closes its browser.
+  Bulb before: on, r 42, g 0, b 0, dimming 28, sceneId 0. Restored to exactly that and read
+  back twice. Both test servers stopped. The user's server on 8099 was not contacted.
+  Review 2026-12-18 (privacy-reviewer): PASS, with the user's permission to use the real
+  bulb. cmdFast, startMusic, stopMusic, reflect, showPower and paintPower byte-identical to
+  HEAD; vs wip/t014 only the powerKnown lines and the dropped keepalive differ; keepalive
+  grep empty. Reviewer's own 330 s real-bulb music soak: 165 two-second windows, 15 sends in
+  every one, 2477 sent and 2477 ok, 66 of 66 liveness getPilots answered (max misses 0),
+  0 offline flips, 0 JS exceptions, 14 distinct colours in 17 direct reads. powerKnown:
+  music resumed 4.7 s after recovery with 3 replies lost; with 8 lost, offline again at 9 s
+  and back at 20.2 s; all lost for 70 s: about 40/min for 9 s, then 11 getPilots and 0 music
+  packets in 60 s. Silent 127.0.0.1 offline at 12.0 s (music) and 12.7 s; grey dot, "Bulb
+  not responding", empty #msg; recovery 0.7 s and 6.3 s. Power retry, failure messages and
+  T-011 regressions hold. Never-leak: only innerHTML is the constant scene list; no logging,
+  storage or new hosts; Host evil.com 403. Ran 162, OK. Bulb restored and read back twice.
+  The edge case above is pre-existing T-011 behaviour, not a blocker: filed as T-029.
+  State: done (2026-12-18).
 
 ## Milestone 3 — Phone and launch
 
@@ -1009,6 +1079,15 @@ Contract every task builds against: the "Interface contract" section of
   about 2 s. Open: the forward macro's trigger still shows a warning triangle in MacroDroid
   (cause unknown; notification access is granted and it fires).
 
+- **T-029** — During music, the page can show OFF while the bulb is on (MINOR, from the T-014
+  build and review, 2026-12-18). If a stray colour packet lands after the OFF follow-up
+  getPilot has read the bulb as off, the bulb wakes up but the page keeps showing OFF with
+  no message; with music on, probe() never reflects power, so it stays wrong until music
+  stops (seen 1 of 5 runs). Pre-existing T-011 behaviour; nothing unsafe (music stops
+  driving, one tap fixes it). Fix idea: during music, have probe() reflect power when the
+  bulb's state differs from the button. Owner: screen-builder. State: todo.
+  Touches: `web/bulb.js`. Review needs the real bulb: ask the user first.
+
 ---
 
 ## Done
@@ -1028,6 +1107,8 @@ Move finished tasks here with the date and who verified them, so the file stays 
   PASS (2bcf7db).
 - **T-028** — run.sh app window instead of kiosk. Done 2026-12-18, privacy-reviewer PASS
   (0748f4a). Real Brave window not yet seen by the user.
+- **T-014** — bulb offline indicator, power retry, failure messages. Done 2026-12-18,
+  privacy-reviewer PASS with a 330 s real-bulb music soak.
 - **T-027** — chunked text/plain notify gets 411. Done 2026-12-18, privacy-reviewer PASS.
 - **T-026** — MacroDroid macros generated and imported. Done 2026-12-18, verified on the
   user's phone (files live outside the repo).

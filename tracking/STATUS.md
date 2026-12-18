@@ -4,7 +4,7 @@ Read this first, every session. Update it after each meaningful step, not at end
 
 ---
 
-Phase: **BUILD**, v1 working end to end (phone to dashboard); T-014 open.
+Phase: **BUILD**, v1 working end to end (phone to dashboard); no open tasks except T-029 (minor).
 Last updated: 2026-12-18 (session 2)
 
 ## Where things stand
@@ -21,8 +21,11 @@ passes it. Never commit tokens, real notification samples, LAN IPs or WiFi names
   "phone last seen".
 - Done 2026-12-18, committed and pushed: T-019, T-021 (pushed earlier), T-022, T-023, T-024,
   T-025, T-026 (outside the repo), T-028, T-009.
-- T-014 bulb offline indicator: on the LOCAL branch wip/t014 only (aa8d682). Must be rebased
-  onto main (it predates T-022's keepalive fix) and re-reviewed with a 5+ minute music soak.
+- T-014 done 2026-12-18: bulb offline indicator, power retry, failure messages, redone on
+  main; privacy-reviewer PASS with a 330 s real-bulb music soak; committed and pushed;
+  wip/t014 deleted locally and on GitHub.
+- T-029 (MINOR, todo): during music the page can show OFF while the bulb is on after a
+  stray colour packet. Needs the real bulb for review: ask the user first.
 - T-027 done 2026-12-18: chunked text/plain notify gets 411. 17 tests (Ran 162, OK),
   privacy-reviewer PASS, committed and pushed.
 - Privacy: real LAN IPs are gone from current files. Old git history keeps them; user
@@ -33,12 +36,12 @@ passes it. Never commit tokens, real notification samples, LAN IPs or WiFi names
 
 ## Blocked
 
-- T-014's review switches the real bulb; schedule it when the user is not using the room.
+(none)
 
 ## Next action
 
-Finish T-027 (tests, review, commit, push). Then T-014, only after the user gives explicit
-permission, because its review drives the real bulb they are using for music sync.
+User restarts ./run.sh (after Cmd+Q on the old kiosk Brave) and confirms the app window,
+Option+F and Esc. Then T-029 if wanted (needs the bulb, ask first).
 
 ## Open questions for the user
 
