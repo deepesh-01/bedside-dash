@@ -835,7 +835,8 @@ Contract every task builds against: the "Interface contract" section of
   1426 of 1426 sends over 190 s, 0 keepalive; HEAD 696 ok then all failed from 93 s. Unload,
   stopMusic and T-011 invariants unaffected. Ran 102, OK. Real-bulb clause: evidenced by the
   user's own use (continuous sending in a 90 s window measured after several minutes of
-  running), not by a formal 3-minute measurement; recheck during the T-014 music soak.
+  running), and on 2026-12-18 by a formal one: after the user restarted the server, it sent
+  colour in 90 of 90 two-second windows over 180 s on the real bulb. Clause met.
   The reviewer's feed.js finding is T-023.
 
 - **T-023** — Drop keepalive from feed.js post() (dismiss and clear), found in T-022. post()
@@ -843,10 +844,61 @@ Contract every task builds against: the "Interface contract" section of
   of the page's 64 KB keepalive budget for the life of the page; on HEAD, after music had
   exhausted the budget, 31 of 40 dismisses and a clear-all failed silently while the UI showed
   them done. Fix: remove `keepalive: true` from post() (a live-page click gains nothing from it).
-  Owner: screen-builder. State: todo. Depends on: T-019 committed (same file).
+  Owner: screen-builder. State: done (2026-12-18). Depends on: T-019 committed (same file).
   Touches: `web/feed.js` (post() only).
   Done when: dismiss and clear work after a long music run in the headless probe, and no other
   line of feed.js moves. Afterwards `grep -n keepalive web/` returns nothing.
+  Notes (2026-12-18, screen-builder): removed `keepalive: true` from post(); no other line
+  moved; `grep -rn keepalive web/` is empty. Discriminating probe (budget spent right before
+  each click): fix 10/10 dismisses and clear-all ok, server 15 to 0; HEAD 9/10 dismisses and
+  clear-all failed, server kept 14. After 130 s of music, 40 dismisses and clear-all all 200.
+  Review 2026-12-18 (privacy-reviewer): PASS. Reran the discriminating test (same result);
+  4,000 Clear all clicks left the full budget on the fix and used most of it on HEAD; a
+  forced failed dismiss reappears on the next poll as before. Ran 145, OK (incl. T-025).
+
+- **T-024** — Plain-text notify body (requested 2026-12-18 so the MacroDroid macro can be
+  generated as a file instead of hand-built). POST /api/notify with a Content-Type starting
+  with `text/plain` (any parameters, case-insensitive) is parsed as lines instead of JSON:
+  normalise CRLF and CR to LF, decode UTF-8 with errors="replace"; line 1 is app, line 2 is
+  title, everything after the second newline is body (it may contain newlines). Missing lines
+  are "". The parsed fields then go through the exact same path as the JSON fields:
+  normalize() limits, empty title-and-body ignored, dedupe, phone_seen touched, same reply
+  shape. Token, LAN guard, MAX_BODY/413 and drain rules are unchanged and still checked
+  before the body is read. Any other Content-Type (or none) keeps today's JSON parsing, so
+  existing clients and the ping `{"ping": true}` are unaffected; a text body cannot be a ping.
+  Never echo body content in a reply or log. Why lines: MacroDroid inserts magic text into a
+  body unescaped, so a quote or line break in a notification breaks a hand-written JSON body,
+  and its dictionary/JSON-encoding steps cannot be generated reliably from outside the app.
+  Known limit: a title containing a line break shifts the rest into body.
+  Owner: feed-server. State: in-review. Depends on: nothing.
+  Touches: `server.py` only.
+  Done when: curl with text/plain stores the right app/title/body (including a body with
+  newlines and quotes, CRLF input, one-line and two-line bodies, non-UTF-8 bytes), JSON
+  behaviour and every existing test are unchanged, and T-025's tests pass.
+  Notes 2026-12-18 (feed-server): `_read_json` split into `_read_raw` (length checks, 400
+  bad length, 413, read) plus the JSON parse; new `_is_text` and `_read_text` build an
+  {app, title, body} dict that goes through the unchanged normalize/empty/dedupe/touch/reply
+  path in `_notify`. The ping check is skipped for text bodies. Token check still runs first,
+  and 413 still fires from Content-Length alone. Verified with curl on a 127.0.0.1 test server
+  (made-up text): all listed cases stored the expected fields; a one-line body and a text
+  `{"ping": true}` both reply ignored; JSON items, bad JSON 400 and JSON ping unchanged; server
+  output stayed silent. Existing suite: 102 tests OK (no T-025 tests present at the time).
+  LAN 403 not re-tested from the LAN IP because this run was bound to 127.0.0.1 as instructed;
+  the guard code was not touched.
+
+- **T-025** — Tests for T-024. Owner: test-runner. State: in-progress. Depends on: T-024.
+  Touches: `tests/test_server.py`.
+  Done when: tests cover each T-024 rule (content-type matching incl. charset and case, the
+  line split, CRLF/CR, missing lines, newlines and quotes in body, undecodable bytes, limits,
+  empty ignored, dedupe, phone_seen, token and 401 before parsing, 413 before parsing, LAN
+  403 unchanged, a text body "{\"ping\": true}" is stored or ignored as text, never a ping,
+  JSON path unchanged) and each new test fails against at least one mutant.
+
+- **T-026** — Generate the MacroDroid macros as importable files (orchestrator, with the user).
+  Built from the user's own export of a test macro (HttpRequestAction schema taken from it).
+  Files carry the token and the Mac's LAN address, so they are kept OUT of the repo (under
+  ~/.config/bedside-dash/macros/) and served to the phone over the LAN only briefly.
+  State: todo. Depends on: T-024 committed.
 
 - **T-009** — End-to-end check. Simulate the phone with a curl to the LAN IP, confirm the
   item renders on the dashboard, then do a real-phone test with the user.
