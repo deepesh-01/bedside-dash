@@ -20,6 +20,8 @@
   const emptyEl = document.getElementById("feed-empty");
   const clearAllEl = document.getElementById("feed-clear");
   const countEl = document.getElementById("feed-count");
+  const phoneEl = document.getElementById("feed-phone");
+  const PHONE_AWAY_S = 45 * 60; // past this, the phone line steps up (15 min heartbeat)
 
   let serverItems = [];  // last good reply from the server, newest first
   let lastSeq = null;
@@ -56,6 +58,44 @@
       const v = relTime(ts);
       if (el.textContent !== v) el.textContent = v;
     }
+    renderPhone();
+  }
+
+  // ---------- Phone last seen ----------
+  // phoneSeen: undefined = the server sent no usable field (line hidden),
+  // null = not seen since the server started, number = epoch seconds.
+  let phoneSeen;
+  function phoneAgo(age) {
+    if (age < 60) return "just now"; // also covers a phone_seen slightly in the future
+    const m = Math.floor(age / 60);
+    if (m < 60) return m + "m ago";
+    const h = Math.floor(m / 60);
+    if (h < 24) return h + "h ago";
+    return Math.floor(h / 24) + "d ago";
+  }
+  function renderPhone() {
+    if (phoneSeen === undefined) {
+      phoneEl.hidden = true;
+      return;
+    }
+    let text, away = false;
+    if (phoneSeen === null) {
+      text = "phone not seen yet";
+    } else {
+      const age = Math.max(0, Date.now() / 1000 - phoneSeen);
+      text = "phone \u00b7 " + phoneAgo(age);
+      away = age > PHONE_AWAY_S;
+    }
+    if (phoneEl.textContent !== text) phoneEl.textContent = text;
+    phoneEl.classList.toggle("away", away);
+    phoneEl.hidden = false;
+  }
+  function setPhone(data) {
+    const v = data.phone_seen;
+    phoneSeen = v === null ? null
+      : (typeof v === "number" && isFinite(v)) ? v
+      : undefined;
+    renderPhone();
   }
 
   // ---------- DOM helpers (textContent only) ----------
@@ -353,6 +393,7 @@
       if (!data || !Array.isArray(data.items)) throw new Error("shape");
       failures = 0;
       feedEl.classList.remove("stale");
+      setPhone(data); // phone_seen never bumps seq, so it is read on every poll
 
       const items = [];
       for (const raw of data.items) {

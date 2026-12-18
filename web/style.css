@@ -70,6 +70,16 @@ body {
 .feed-link { display: none; width: 7px; height: 7px; border-radius: 50%;
              background: var(--dim); opacity: .7; }
 .feed.stale .feed-link { display: inline-block; }
+/* "phone · 4m ago": quiet, right-aligned before Clear all. Past 45 minutes it steps
+   up to the muted grey. No red, no motion. */
+.feed-phone {
+  margin-left: auto; min-width: 0; flex: 0 1 auto;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  color: var(--dim); font-variant-numeric: tabular-nums;
+}
+.feed-phone[hidden] { display: none; }
+.feed-phone.away { color: var(--muted); }
+.feed-phone:not([hidden]) ~ .feed-clear { margin-left: 0; }
 .feed-clear {
   margin-left: auto; padding: .35em .7em; font-size: inherit;
   background: transparent; border-color: transparent; color: var(--dim);

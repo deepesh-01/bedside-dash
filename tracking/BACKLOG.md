@@ -714,12 +714,30 @@ Contract every task builds against: the "Interface contract" section of
   slightly stronger but still calm (no red, no animation): with a 15-minute heartbeat, a gap
   that long means the phone is away, off WiFi, or posting to a stale IP. Refresh the
   relative time without refetching.
-  Owner: screen-builder. State: todo. Depends on: T-018, T-014 committed (both touch
-  style.css).
+  Owner: screen-builder. State: done (2026-12-18). Depends on: T-018. (Originally
+  after T-014; reordered 2026-12-18 because T-014 left the working tree, so style.css is at
+  HEAD and T-014 rebases on T-019 instead.)
   Touches: `web/feed.js`, `web/index.html` (feed header), `web/style.css`.
   Done when: the line shows the right relative time from phone_seen, the null state reads
   correctly, the stale state appears past 45 minutes (simulated), and noScroll and existing
   feed behaviour are unchanged.
+  Notes (2026-12-18, screen-builder): #feed-phone span in .feed-head (web/index.html) shows
+  "phone · just now", "Nm ago", "Nh ago" or "Nd ago" from phone_seen, or "phone not seen yet"
+  when null; hidden if the field is missing or not a number. textContent only. web/feed.js
+  reads phone_seen on every good poll, outside the seq re-render check, and re-renders it from
+  the existing 30 s refreshTimes timer and on visibilitychange, so it ages with no fetch. Past
+  45 minutes (age > 2700 s) it gains .away and goes from --dim to --muted; no red, no
+  animation. A future phone_seen is clamped to "just now". web/style.css adds .feed-phone,
+  right-aligned before Clear all; no existing rule edited. post() and keepalive untouched.
+  Verified in headless Brave against a temp-HOME loopback server with Date.now faked: null;
+  just now; 1m to 59m; 1h, 3h, 2d; skew -5, -30, -300 s; 2700 s not away, 2701 s away;
+  refresh with polls blocked (1m to 48m, turned away). Feed geometry at 1280x800 and
+  1920x1080 matched a HEAD baseline; noScroll true. Dismiss, clear-group, clear-all with upto
+  and polling all worked. A fetch guard allowed only getPilot to /api/cmd; nothing blocked.
+  0 JS exceptions. Ran 102, OK.
+  Review 2026-12-18 (privacy-reviewer): PASS, no findings. Ran 102, OK. Boundaries, bad values
+  (markup strings, NaN-ish, missing), calm away state, refresh without refetch, feed actions,
+  network surface and noScroll at both sizes all checked independently.
 
 - **T-020** — Tests for ping and phone_seen.
   Owner: test-runner. State: done. Depends on: T-018.
@@ -775,6 +793,54 @@ Contract every task builds against: the "Interface contract" section of
   #fs click paths, label sync). Not tested in a windowed Brave or the run.sh kiosk window.
   Review 2026-12-17 (privacy-reviewer): PASS. One MINOR on this entry's wording about select,
   fixed above. 102 tests OK. Committed b3c2c05.
+
+- **T-022** — Music sync stops after about a minute (user-reported 2026-12-17). Cause, found
+  by the orchestrator with a headless probe (fake mic, colour sends pointed at 127.0.0.1, fetch
+  wrapped to count): cmdFast in web/bulb.js used `fetch(..., {keepalive: true})`. Brave keeps a
+  64 KB budget for keepalive request bodies and did not free it here, so after 694 sends
+  (about 95 bytes each) every cmdFast failed with "TypeError: Failed to fetch", silently, while
+  the loop, the visualizer and bulbOn all stayed live. With keepalive stripped, 901 of 901 sends
+  succeeded over 120 s. Probe: scratchpad t022/cdp_probe.py and setup.js (this session).
+  Fix: drop `keepalive: true` from cmdFast. HOTFIX APPLIED UNCOMMITTED in the working tree on
+  2026-12-17 so the user could use music sync that night; not yet built or reviewed through
+  the normal path. The working tree is otherwise at HEAD: the T-014 rework-3 files were swapped
+  out for the night and live on the local wip/t014 branch (aa8d682), which still has the
+  keepalive bug.
+  Owner: screen-builder. State: in-review (2026-12-18). Depends on: nothing.
+  Touches: `web/bulb.js` (cmdFast only). This amends the "cmdFast byte-identical" rule from
+  T-011/T-014: cmdFast changes by exactly this one property.
+  Done when: a 3-minute music run sends without a single failed fetch (headless probe), a real
+  run with the bulb keeps changing colour past 3 minutes, and no other line of bulb.js moves.
+  Then T-014 must be rebased on it (the same one-line change applied on wip/t014).
+  Also check: web/feed.js uses keepalive on one fetch (around line 315); confirm it is a
+  one-off and cannot hit the same budget.
+  Second, separate finding for T-014 (from the same night): with the rework-3 code, music
+  stopped after a while because probe() misses during music can trip goOffline(), and after
+  recovery only one getPilot re-reads power; if that reply is lost, check() only probes while
+  music runs and probes never reflect, so bulbOn stays false. Unconfirmed: the keepalive bug
+  could explain the same symptom. Re-test T-014 with music for 5+ minutes after T-022 lands.
+
+  Notes (2026-12-18, screen-builder): Confirmed the hotfix is correct and the only change
+  (`keepalive: true` removed from cmdFast). Keeping keepalive and reading the reply also works
+  (1366 of 1366 over 180 s), but dropping it is smaller and removes the 64 KB in-flight cap.
+  Headless probe, fake mic, colour sends forced to 127.0.0.1 with a guard refusing any setPilot
+  elsewhere (0 blocked), 180 s each: with the fix 1374 sent, 1374 ok, 0 rejected; HEAD 1364
+  sent, 695 ok, 669 rejected, first failure at 96 s after 696 sends. The budget is per page and
+  released only when the reply is read: sequential 112-byte keepalive POSTs failed at request
+  585 (about 64 KB) when replies were never read; 800 of 800 passed when read. feed.js post()
+  shares the budget (see T-023). Still open: rebase the same line onto wip/t014.
+  Real-bulb check: the user ran the hotfix on their own page on 2026-12-17/18; the server kept
+  sending colour in 44 of 45 two-second windows over 90 s, well past the old cutoff.
+
+- **T-023** — Drop keepalive from feed.js post() (dismiss and clear), found in T-022. post()
+  uses `keepalive: true` and never reads the reply, so each dismiss or clear holds 8 to 25 bytes
+  of the page's 64 KB keepalive budget for the life of the page; on HEAD, after music had
+  exhausted the budget, 31 of 40 dismisses and a clear-all failed silently while the UI showed
+  them done. Fix: remove `keepalive: true` from post() (a live-page click gains nothing from it).
+  Owner: screen-builder. State: todo. Depends on: T-019 committed (same file).
+  Touches: `web/feed.js` (post() only).
+  Done when: dismiss and clear work after a long music run in the headless probe, and no other
+  line of feed.js moves. Afterwards `grep -n keepalive web/` returns nothing.
 
 - **T-009** — End-to-end check. Simulate the phone with a curl to the LAN IP, confirm the
   item renders on the dashboard, then do a real-phone test with the user.

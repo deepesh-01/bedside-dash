@@ -5,7 +5,7 @@ Read this first, every session. Update it after each meaningful step, not at end
 ---
 
 Phase: **BUILD**, milestones 1 and 2 done; milestone 3 (phone) pending.
-Last updated: 2026-12-17 (evening)
+Last updated: 2026-12-18
 
 ## Where things stand
 
@@ -21,25 +21,26 @@ Never commit tokens, real notification samples, LAN IPs or WiFi names.
 ## In flight
 
 - Done, reviewed and pushed: T-000 to T-006, T-008, T-010 to T-013, T-015 to T-018, T-020,
-  T-021 (latest b3c2c05). Suite: 102 tests OK.
-- T-014 bulb offline indicator: rework 3 built (offline polling about 11/min, was 56).
-  Re-review 3 was started twice and stopped at the user's request; no verdict. Uncommitted in
-  web/bulb.js and web/style.css; backed up on LOCAL wip/t014 (aa8d682). GitHub's wip/t014 is
-  still rework 2.
-- T-019 dashboard "phone last seen" line: todo, after T-014 is committed.
-- T-007 phone guide: drafted.
-- Privacy: real LAN IPs were in committed tracking/BACKLOG.md (public). Redacted 2026-12-17;
-  git history still has them pending the user's decision.
+  T-021 (b3c2c05). Session-close docs a540fc9 are committed locally, not pushed.
+- T-022 music sync stopping after about a minute: cause found 2026-12-17 (keepalive budget on
+  cmdFast). The hotfix is applied UNCOMMITTED in web/bulb.js and the user is running it. On
+  2026-12-18 screen-builder is verifying it formally; privacy-reviewer next.
+- T-019 "phone last seen" line: screen-builder building (2026-12-18). It now goes BEFORE T-014.
+- T-014 bulb offline indicator: rework 3 moved out of the working tree on 2026-12-17 (it made
+  music drop out). It lives on the LOCAL branch wip/t014 (aa8d682). It must be rebased on T-022
+  and T-019, then re-reviewed with a 5+ minute music run (see BACKLOG T-022's second finding).
+- Privacy: real LAN IPs removed from BACKLOG text; still in git history pending the user's
+  decision.
 
 ## Blocked
 
-T-009 (real phone) needs the user: MacroDroid with both macros, a DHCP reservation, the
-firewall prompt allowed. The first check is whether MacroDroid allows plain HTTP to a LAN IP.
+- T-014 review and T-009 need the bulb or the user's time, so not while the user is using the
+  room.
 
 ## Next action
 
-Read session-logs/HANDOFF_2026-12-17_2.md. Ask the user whether the bulb may be switched,
-then re-review T-014, commit, delete wip/t014 (local and GitHub), then T-019, then T-009.
+Review and commit T-022 and T-019. Then rebase T-014 onto them and re-review it with the bulb
+free. Then T-009 with the user.
 
 ## Open questions for the user
 
