@@ -52,6 +52,7 @@ async function post(params, method) {
       body: JSON.stringify({ip: bulb.ip, params, method})
     });
     if (r.ok) j = (await r.json()) || {};
+    else await r.arrayBuffer();   // an unread body never frees its loader (T-030)
   } catch (e) {}
   if (j.result || j.error) heard();
   else if (method === "getPilot") missed();
@@ -237,7 +238,7 @@ function cmdFast(params) {
     method: "POST",
     headers: {"Content-Type": "application/json"},
     body: JSON.stringify({ip: bulb.ip, params, method: "setPilot", fast: true})
-  }).catch(() => {});
+  }).then(r => r.arrayBuffer()).catch(() => {});   // read the reply or the loader leaks (T-030)
 }
 
 const PRESETS = {

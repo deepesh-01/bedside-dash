@@ -1088,6 +1088,98 @@ Contract every task builds against: the "Interface contract" section of
   bulb's state differs from the button. Owner: screen-builder. State: todo.
   Touches: `web/bulb.js`. Review needs the real bulb: ask the user first.
 
+- **T-030** — Dashboard window goes blank after about 37 minutes (user-reported 2026-12-18).
+  The ./run.sh app window (main at 01b224b, music sync on) turned empty dark grey: no sad-tab
+  page. The macOS power log shows the page's Blink Wake Lock and the mic AudioTap both
+  released at the same second, 36:49 after launch, so the page process ended or stopped.
+  Brave tab_stats show 0 discards; no crash dump found. A new renderer appeared about 5
+  minutes later. Leading hypothesis: unbounded growth during music (T-014 code is new since
+  the last long run). Owner: screen-builder (diagnosis first, no edits). State: done (2026-12-18).
+  Touches: `web/` (after diagnosis). No real bulb for the diagnosis.
+
+  Diagnosis (2026-12-18, screen-builder): cause found and reproduced. T-014 is not the
+  cause. cmdFast in web/bulb.js sends about 8 colour POSTs a second and never reads the
+  reply body. In Brave, a fetch whose body is never read never finishes: its whole loader
+  (RawResource, ResourceLoader, data pipe, ReadableStream and so on) survives garbage
+  collection and keeps holding about one Mach port. The page renderer's port count climbs
+  about 450 a minute. When it reaches about 16,400 the renderer exits with no crash dump,
+  no jetsam event and no sad tab, which leaves the blank grey window.
+  Evidence: a headless soak with a fake mic, a fake bulb on 127.0.0.1 (0 sends blocked by
+  the guard) and music on. Current main and the T-022-era bulb.js (40180f8) both exited
+  36 min 25 s after music started; the user's AudioTap age was 36:26. All three soak
+  servers had received exactly 16,374 colour sends when their renderer died. The JS heap,
+  DOM nodes, listeners, timers and in-flight fetches stayed flat; only the leaked loaders
+  grew (heap snapshot diff: +4,219 of each loader object in 10 minutes, about 6 KB each).
+  A 200-per-second test killed the renderer at about 16,900 unread sends. With the body
+  read, 40,180 sends kept ports flat at about 153. The user's relaunched window (renderer
+  started 18:50:41) climbed at the same 450 a minute (checked passively with top) and
+  exited at 20:06:54 at about 16,500 ports, mic age 36:23. The fontd log shows the
+  original renderer exiting at 18:45:03.831, matching the mic stop.
+  Why now: T-022 removed keepalive, whose 64 KB budget had made sends fail after about 700,
+  which also capped this leak. The 11:42-18:08 run survived because the window was hidden
+  from 11:45 (its wake lock was never taken again), and a hidden page runs no
+  requestAnimationFrame, so it sent nothing. Measured: hidden gives 0 frames a second and
+  no colour sends, and the wake lock is released; visible again gives 60 frames a second.
+  Proposed fix (not applied): in cmdFast, read the reply with
+  `.then(r => r.arrayBuffer()).catch(() => {})`. Do the same in feed.js post() (dismiss and
+  clear, which leak one per tap), and in bulb.js post() read the body when `!r.ok` too.
+  Done when: a headless music soak runs past 45 minutes with the renderer's port count flat.
+
+  Fix (2026-12-18, screen-builder): every fetch reply in web/ is now read. bulb.js cmdFast
+  adds `.then(r => r.arrayBuffer())` before its catch, and nothing else in it changed.
+  bulb.js post() reads the body when `!r.ok`. feed.js post() (dismiss and clear) reads the
+  body before marking the action done. feed.js poll() reads the body before throwing on
+  `!r.ok`, inside the abort timer, so a stuck body is still cancelled. The two discover
+  fetches already read their body with `.json()`, which consumes it even on an error
+  status or bad JSON. startMusic and stopMusic are byte-identical and web/ has no keepalive.
+  Verified with the fake bulb on 127.0.0.1 only (guard refused 0 sends):
+  - 200 sends a second through the real cmdFast. Unfixed main: ports climbed to 15,554 and
+    the renderer exited at 16,400 sends. Fixed: 48,520 sends, ports 146 to 153, memory
+    flat at 114 to 118 MB after warm-up, 0 failed fetches, 0 exceptions.
+  - Real-rate headless music soak, 1,000 s (16.7 min): 7,524 colour sends (about 7.5 a
+    second), 8,400 fetches with 0 failed, 0 JS exceptions, port slope +0.18 a minute
+    (166 to 176) against about +450 before, memory footprint 58 to 63 MB after the first
+    2 minutes.
+  - T-014 regression, run twice: offline shown 12.3 s and 12.4 s into a 35 s silence,
+    recovery 2.2 s and 2.3 s after it, power taps before and after recovery reach the bulb.
+    Feed dismiss, clear group and clear all reach the server and the view.
+  - Unit tests: Ran 162, OK.
+  Not yet shown: the 45-minute soak in the done line above.
+  Review 2026-12-18 (privacy-reviewer): PASS. All six fetch sites in web/ read their body on
+  every path; cmdFast changed only by the body read; startMusic and stopMusic byte-identical;
+  keepalive grep empty; the later action.done in feed post() only keeps a dismissed item
+  hidden one more poll. Reviewer's own real-rate soak, fake bulb, 3000 s: renderer alive,
+  25,243 fetches, 0 failed, 0 exceptions, ports 172-180 (slope +0.10/min), memory 54-68 MB,
+  7.3-7.5 colour sends/s throughout. Control (unfixed HEAD, same time): renderer died at
+  35:55 with 16,520 ports after 16,374 colour sends. JS heap after GC: fixed 1.3 KB/min and
+  levelling off (the builder's "10 KB/min in both builds" holds only for unfixed HEAD, 11.0
+  KB/min). T-014 regression with the fake bulb: offline at about 9.2 s, recovery 0.5 s,
+  12 taps right. Ran 162, OK. No LAN IPs, tokens, SSIDs, MACs or notification text.
+
+- **T-031** — Phone stopped posting (user-reported 2026-12-18). Since the server started at
+  18:08 it has had no notify and no heartbeat (phone_seen null) after the user left and came
+  back home. Server checked by the orchestrator: listening on all interfaces, a LAN POST
+  without token gets 401, firewall off, the Mac kept its reserved address, token unchanged
+  since 2026-12-17, and both macro files carry the current token and address. So the posts
+  are not leaving the phone or not reaching this network. Suspects: the phone joined a
+  different WiFi (the provider router's or the extender's, failing the macros' WiFi
+  constraint or landing on another subnet), or Android stopped MacroDroid. Owner:
+  orchestrator with the user.
+  Cause (2026-12-18, from the user's MacroDroid system log): not the network. The
+  heartbeat's WiFi-connection trigger posted at 11:58 (HTTP 200), then every 15-minute run
+  from 12:00 to 19:15 logged "did not fire because constraint failed: Wifi Connected",
+  while the phone sat on the home WiFi. A background app can only read the SSID with
+  location permission "Allow all the time" and Location on; without it Android reports an
+  unknown SSID, so the WiFi constraint never matches, on both macros. The constraint stays
+  (it keeps the token and notification text off other networks). Fix on the phone: Location
+  "Allow all the time" plus precise location for MacroDroid, Location toggle on, unused-app
+  permission removal off. Likely also the cause of the warning triangle on the forward
+  trigger. Verified 2026-12-18: after the user changed the phone settings, posts arrived at
+  19:20 and 19:23 and, with no manual action, at 19:31 (the 19:30 interval, which checks
+  the constraint). docs/05-phone-setup.md section 3 updated with the permission, the
+  symptom and the check. Review 2026-12-18 (privacy-reviewer): PASS; the guess about the
+  warning triangle was removed from the guide. State: done (2026-12-18).
+
 ---
 
 ## Done
@@ -1110,6 +1202,11 @@ Move finished tasks here with the date and who verified them, so the file stays 
 - **T-014** — bulb offline indicator, power retry, failure messages. Done 2026-12-18,
   privacy-reviewer PASS with a 330 s real-bulb music soak.
 - **T-027** — chunked text/plain notify gets 411. Done 2026-12-18, privacy-reviewer PASS.
+- **T-030** — dashboard blank after about 36 minutes of music (unread fetch replies leaked
+  Mach ports). Done 2026-12-18, privacy-reviewer PASS with a 50-minute soak.
+- **T-031** — phone stopped posting: MacroDroid lacked background location, so its WiFi
+  constraint always failed. Fixed on the phone and in the setup guide 2026-12-18, verified
+  by a scheduled post reaching the server.
 - **T-026** — MacroDroid macros generated and imported. Done 2026-12-18, verified on the
   user's phone (files live outside the repo).
 - **T-009** — real Android notification on the dashboard. Done 2026-12-18, verified by the

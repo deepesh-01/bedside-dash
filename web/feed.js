@@ -352,7 +352,8 @@
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify(payload),
-    }).catch(() => {}).finally(() => { action.done = true; });
+    }).then(r => r.arrayBuffer()).catch(() => {})   // read the reply or the loader leaks (T-030)
+      .finally(() => { action.done = true; });
   }
   function dismiss(id) {
     post("/api/notifications/dismiss", {id: id}, {kind: "id", id: id, done: false});
@@ -387,7 +388,10 @@
     const kill = setTimeout(() => ctl.abort(), POLL_TIMEOUT_MS);
     try {
       const r = await fetch("/api/notifications", {cache: "no-store", signal: ctl.signal});
-      if (!r.ok) throw new Error("status " + r.status);
+      if (!r.ok) {
+        await r.arrayBuffer().catch(() => {});   // free the loader (T-030)
+        throw new Error("status " + r.status);
+      }
       const data = await r.json();
       if (!data || !Array.isArray(data.items)) throw new Error("shape");
       failures = 0;

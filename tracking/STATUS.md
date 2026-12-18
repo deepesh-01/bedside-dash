@@ -24,6 +24,14 @@ passes it. Never commit tokens, real notification samples, LAN IPs or WiFi names
 - T-014 done 2026-12-18: bulb offline indicator, power retry, failure messages, redone on
   main; privacy-reviewer PASS with a 330 s real-bulb music soak; committed and pushed;
   wip/t014 deleted locally and on GitHub.
+- T-031 done 2026-12-18: the phone stopped posting because MacroDroid lacked background
+  location, so the WiFi constraint always failed. User fixed the phone; a scheduled post
+  reached the server at 19:31. docs/05-phone-setup.md updated; privacy-reviewer PASS.
+- T-030 done 2026-12-18: the dashboard went blank about 36 minutes into music because
+  unread fetch replies leaked one Mach port each in Brave (renderer exits at about 16,400).
+  Every fetch now reads its reply. privacy-reviewer PASS with a 50-minute soak (ports flat;
+  the unfixed control died at 35:55). The user's open window needs one Cmd+R to load it.
+- T-028 confirmed by the user: ./run.sh opens an app window with normal window controls.
 - T-029 (MINOR, todo): during music the page can show OFF while the bulb is on after a
   stray colour packet. Needs the real bulb for review: ask the user first.
 - T-027 done 2026-12-18: chunked text/plain notify gets 411. 17 tests (Ran 162, OK),
@@ -40,8 +48,8 @@ passes it. Never commit tokens, real notification samples, LAN IPs or WiFi names
 
 ## Next action
 
-User restarts ./run.sh (after Cmd+Q on the old kiosk Brave) and confirms the app window,
-Option+F and Esc. Then T-029 if wanted (needs the bulb, ask first).
+User presses Cmd+R in the dashboard window to load the T-030 fix. Still to confirm with the
+user: Option+F and Esc in the app window. T-029 when wanted (needs the bulb, ask first).
 
 ## Open questions for the user
 

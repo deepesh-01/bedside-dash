@@ -128,6 +128,18 @@ saving stopped MacroDroid, or the Mac's address changed (see the DHCP reservatio
   Without it the System Log says "Could not schedule exact alarm as permission not granted",
   and the 15-minute heartbeat fires late, so "phone last seen" can drift toward the 45-minute
   mark on a quiet night.
+- Set MacroDroid's **Location** permission to **Allow all the time** and turn on **Use precise
+  location** (Settings > Apps > MacroDroid > Permissions > Location). Keep the phone's
+  Location toggle on. Android only shows the WiFi name to a background app with this
+  permission; without it the name reads as unknown, so the home-network constraint fails and
+  both macros stop sending. The System Log then says "did not fire because constraint failed:
+  Wifi Connected" while the phone is on the home WiFi. The "Connected to network" trigger can
+  still fire once on its own, which makes it look as if everything works. Do not remove the constraint to get
+  around it: it keeps the token and notification text off other networks.
+- Turn off **Pause app activity if unused** (or "Remove permissions if unused") on the same
+  app page, so Android does not take these permissions back later.
+- To check: tap the WiFi constraint in the macro and use **Test constraint**; it should say
+  true while you are home.
 
 ## 4. Test it
 
