@@ -15,9 +15,10 @@ Status: in development (v1). See `tracking/STATUS.md`.
 - `server.py` keeps the last 50 in memory, relays bulb commands to the WiZ bulb over UDP, and
   serves the dashboard.
 - The dashboard runs full screen in a browser on the Mac and polls the server.
-- In a normal browser window, Option+F toggles full screen and Esc leaves it (the full-screen
-  button does the same). `./run.sh` opens a Brave kiosk window instead, which only Cmd+Q
-  closes.
+- `./run.sh` opens the dashboard in a Brave app window (no tabs, no address bar). Option+F
+  fills the screen and Esc goes back to the window (the full-screen button does the same).
+  Cmd+Q quits Brave and stops the server; closing the window with the red button leaves the
+  server running until Ctrl-C in the terminal.
 
 Only the token-guarded ingest endpoint answers the LAN. Everything else is loopback-only.
 See `docs/decisions/ADR-003-lan-exposure-model.md`.

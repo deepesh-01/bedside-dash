@@ -923,6 +923,36 @@ Contract every task builds against: the "Interface contract" section of
   ~/.config/bedside-dash/macros/) and served to the phone over the LAN only briefly.
   State: todo. Depends on: T-024 committed.
 
+- **T-028** — run.sh opens an app window instead of a kiosk (user decision 2026-12-18). Under
+  `--kiosk`, Option+F and Esc (T-021) do nothing visible, and only Cmd+Q leaves. Change the
+  Brave launch to `--app=URL` without `--kiosk`: a window with no tabs or address bar but
+  normal window controls. Option+F then fills the screen and Esc returns to the window. It no
+  longer starts full screen (a page may only enter full screen after a key press or click);
+  that is accepted. Keep everything else: the dedicated profile, the "hand the URL to the
+  running instance" path, the server lifecycle and trap, PORT/BRAVE env vars. Update run.sh's
+  own comments and echo lines so none mention kiosk.
+  Owner: feed-server. State: done (2026-12-18). Depends on: T-021.
+  Touches: `run.sh` only. (Docs by the orchestrator: README, docs/02-architecture.md.)
+  Done when: a stubbed BRAVE shows the new argv (no --kiosk, --app present, same profile),
+  both launch paths still work, Ctrl-C still stops server and Brave, bash 3.2 compatible,
+  `bash -n run.sh` clean, and no kiosk wording remains in run.sh.
+  Notes 2026-12-18 (feed-server): removed the `--kiosk` line from the Brave launch; header
+  comment and the three launch echo lines reworded (new message: Option+F for full screen,
+  Esc to leave it, Cmd+Q to quit). Nothing else changed. Verified with /bin/bash 3.2.57, a
+  stub BRAVE that records argv, a temp HOME and port 18431 (8099 untouched): argv is
+  `--app=http://127.0.0.1:18431`, `--user-data-dir=<temp HOME>/.config/bedside-dash/browser-profile`,
+  `--no-first-run`, `--no-default-browser-check`. New-instance path: Ctrl-C (SIGINT to the
+  process group) exits 130, TERM exits 143, both stop stub, server and caffeinate and free
+  the port; stub exiting on its own (Cmd+Q) also stops the server. Hand-off path simulated
+  with a fake live process carrying the profile's --user-data-dir and a SingletonLock link
+  to its pid: hand-off messages print, server stays up after the stub exits, TERM stops it.
+  `bash -n` clean, `grep -in kiosk run.sh` empty. Risk: the window now has a close button;
+  closing it without Cmd+Q leaves Brave (and so the server) running, as a macOS app does.
+  Review 2026-12-18 (privacy-reviewer): PASS, no findings. Only --kiosk removed plus wording;
+  LAN exposure unchanged. Reviewer's own stub driver: argv without --kiosk in every path;
+  Ctrl-C 130, TERM 143, stub exit 0, all clean; hand-off path keeps the server up.
+  Not checked: a real Brave app window (user to confirm on next ./run.sh).
+
 - **T-009** — End-to-end check. Simulate the phone with a curl to the LAN IP, confirm the
   item renders on the dashboard, then do a real-phone test with the user.
   Owner: test-runner (simulated half), user (phone half). State: todo.

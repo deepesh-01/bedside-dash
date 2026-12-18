@@ -1,6 +1,7 @@
 #!/bin/bash
 # bedside-dash launcher: start server.py (or reuse one already running), then
-# open the dashboard in Brave as a full-screen kiosk app window.
+# open the dashboard in Brave as an app window (no tabs, no address bar).
+# Option+F (T-021) fills the screen and Esc returns to the window.
 #
 #   ./run.sh                      # port 8099
 #   PORT=9000 ./run.sh            # another port (use PORT, not --port)
@@ -131,18 +132,17 @@ mkdir -p "$PROFILE"
 OLD_BRAVE="$(profile_owner)"
 if [ -n "$OLD_BRAVE" ]; then
   echo "run.sh: a Brave from an earlier run is still open on the dashboard profile (pid $OLD_BRAVE)."
-  echo "run.sh: handing it the dashboard URL instead of starting a new kiosk instance."
+  echo "run.sh: handing it the dashboard URL instead of starting a new instance."
 elif [ -n "$SERVER_PID" ]; then
-  echo "run.sh: opening the dashboard full screen. To leave kiosk mode press Cmd+Q (the server stops too)."
+  echo "run.sh: opening the dashboard in an app window. Option+F for full screen, Esc to leave it, Cmd+Q to quit (the server stops too)."
 else
-  echo "run.sh: opening the dashboard full screen. To leave kiosk mode press Cmd+Q."
+  echo "run.sh: opening the dashboard in an app window. Option+F for full screen, Esc to leave it, Cmd+Q to quit."
 fi
 # Backgrounded and then waited on, so a Ctrl-C or TERM to this script runs the
 # trap right away instead of after Brave exits. Brave's own chatter goes to
 # /dev/null so the server's URL and token lines stay readable.
 "$BRAVE" \
   --app="$URL" \
-  --kiosk \
   --user-data-dir="$PROFILE" \
   --no-first-run \
   --no-default-browser-check \

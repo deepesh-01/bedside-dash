@@ -153,7 +153,9 @@ only to the Mac's LAN IP.
   its ingest URL at startup.
 - **The bulb is offline.** Auto-scan keeps retrying and the feed is unaffected.
 - **The browser drops full screen or the wake lock.** caffeinate run by server.py keeps the
-  Mac awake while the server runs, and the run.sh app window reopens full screen.
+  Mac awake while the server runs. run.sh opens a Brave app window (T-028, no longer a
+  kiosk); Option+F puts it back to full screen, since a page may only enter full screen
+  after a key press or click.
 
 ## Security notes
 
