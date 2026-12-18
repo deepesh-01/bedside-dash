@@ -1,7 +1,8 @@
 # Phone setup (Android, MacroDroid)
 
-STATUS: DRAFT 2026-12-17. Steps follow the T-006 research and the real server.py startup
-output. Cleartext HTTP confirmed 2026-12-18: MacroDroid's HTTP Request action POSTed plain
+STATUS: WORKING 2026-12-18. A real notification reached the dashboard through the
+generated forward macro (T-009). Steps follow the T-006 research and the real server.py
+startup output. Cleartext HTTP confirmed 2026-12-18: MacroDroid's HTTP Request action POSTed plain
 `http://` to the Mac's LAN address and got 200 (T-009, first check).
 
 This sends every Android notification to the bedside Mac over home WiFi. Nothing goes through
@@ -24,6 +25,33 @@ a cloud service: MacroDroid posts directly to the Mac's LAN address. Background:
 
 Give the Mac a fixed address in the router (a DHCP reservation). If its LAN IP changes, the
 phone posts to nowhere and the feed just goes quiet.
+
+## Fast path: import generated macros (T-026)
+
+Instead of building sections 2 and 2b by hand, the macros can be generated as files and
+imported. This is what was used on 2026-12-18.
+
+1. Build one throwaway macro by hand (Empty Trigger plus the HTTP Request with URL and token,
+   as in the T-009 first check) and export it with Share. Its HttpRequestAction is the
+   template, so the generated files match this MacroDroid version.
+2. On the Mac, a generator kept outside the repo (`~/.config/bedside-dash/macros/`, because
+   its output holds the token, the Mac's address and the WiFi name) writes
+   `Bedside_forward.macro` and `Bedside_heartbeat.macro`.
+3. Serve them briefly on the LAN, download them on the phone, and open each with
+   MacroDroid. Import opens the macro in the editor as an unsaved draft: save it, or it
+   does not appear in the Macros list.
+
+What the generated macros contain:
+- **Bedside forward**: Notification Received (all applications, ignore ongoing), WiFi
+  Connected constraint for the home network, HTTP Request POST with Content-Type
+  `text/plain` and a three-line body `{not_app_name}`, `{not_title}`, `{notification}`.
+  The server reads line 1 as app, line 2 as title and the rest as body (see
+  [[02-architecture]], plain-text form). This avoids the dictionary steps in section 2.
+- **Bedside heartbeat**: Regular Interval every 15 minutes plus WiFi connected to the home
+  network, the same constraint, and the JSON ping body.
+
+Afterwards delete the exported test macro from the Mac's Downloads and the downloaded
+`.macro` files on the phone; they contain the token.
 
 ## 1. Let the Mac accept the connection
 

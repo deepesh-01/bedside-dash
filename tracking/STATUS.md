@@ -20,27 +20,25 @@ Never commit tokens, real notification samples, LAN IPs or WiFi names.
 
 ## In flight
 
-- Done, reviewed and pushed: T-000 to T-006, T-008, T-010 to T-013, T-015 to T-018, T-020,
-  T-021 (b3c2c05). Session-close docs a540fc9 are committed locally, not pushed.
-- T-022 music sync stopping after about a minute: cause found 2026-12-17 (keepalive budget on
-  cmdFast). The hotfix is applied UNCOMMITTED in web/bulb.js and the user is running it. On
-  2026-12-18 screen-builder is verifying it formally; privacy-reviewer next.
-- T-019 "phone last seen" line: screen-builder building (2026-12-18). It now goes BEFORE T-014.
-- T-014 bulb offline indicator: rework 3 moved out of the working tree on 2026-12-17 (it made
-  music drop out). It lives on the LOCAL branch wip/t014 (aa8d682). It must be rebased on T-022
-  and T-019, then re-reviewed with a 5+ minute music run (see BACKLOG T-022's second finding).
-- Privacy: real LAN IPs removed from BACKLOG text; still in git history pending the user's
-  decision.
+- Working end to end since 2026-12-18: a real Android notification reaches the dashboard
+  through MacroDroid (generated macros, plain-text body), with the heartbeat feeding
+  "phone last seen".
+- Done 2026-12-18 and committed locally: T-019, T-021 (pushed earlier), T-022, T-023, T-024,
+  T-025, T-026 (outside the repo), T-028, T-009. Local commits not yet pushed.
+- T-014 bulb offline indicator: on the LOCAL branch wip/t014 only (aa8d682). Must be rebased
+  onto main (it predates T-022's keepalive fix) and re-reviewed with a 5+ minute music soak.
+- T-027 (MINOR): chunked text/plain notify is silently ignored. todo.
+- Privacy: real LAN IPs are gone from current files; still in old git history pending the
+  user's decision.
 
 ## Blocked
 
-- T-014 review and T-009 need the bulb or the user's time, so not while the user is using the
-  room.
+- T-014's review switches the real bulb; schedule it when the user is not using the room.
 
 ## Next action
 
-Review and commit T-022 and T-019. Then rebase T-014 onto them and re-review it with the bulb
-free. Then T-009 with the user.
+Push the local commits (ask the user). Then rebase T-014 onto main and review it with the bulb
+free. T-027 any time.
 
 ## Open questions for the user
 

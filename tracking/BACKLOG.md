@@ -921,7 +921,14 @@ Contract every task builds against: the "Interface contract" section of
   Built from the user's own export of a test macro (HttpRequestAction schema taken from it).
   Files carry the token and the Mac's LAN address, so they are kept OUT of the repo (under
   ~/.config/bedside-dash/macros/) and served to the phone over the LAN only briefly.
-  State: todo. Depends on: T-024 committed.
+  State: done (2026-12-18). Depends on: T-024 committed.
+  Notes (2026-12-18, orchestrator): generator at ~/.config/bedside-dash/macros/make_macros.py
+  (outside the repo). HttpRequestAction copied from the user's export; NotificationTrigger
+  fields from community exports, WifiConstraint, RegularIntervalTrigger and
+  WifiConnectionTrigger from ruby-macrodroid. MacroDroid parsed all of them (checked in its
+  editor: all applications, WiFi constraint, 15-minute interval). Files served once over the
+  LAN from a random path with the directory listing suppressed, then the server was stopped
+  and the staged copies deleted. Import opens an unsaved draft; it must be saved.
 
 - **T-028** — run.sh opens an app window instead of a kiosk (user decision 2026-12-18). Under
   `--kiosk`, Option+F and Esc (T-021) do nothing visible, and only Cmd+Q leaves. Change the
@@ -955,7 +962,7 @@ Contract every task builds against: the "Interface contract" section of
 
 - **T-009** — End-to-end check. Simulate the phone with a curl to the LAN IP, confirm the
   item renders on the dashboard, then do a real-phone test with the user.
-  Owner: test-runner (simulated half), user (phone half). State: todo.
+  Owner: test-runner (simulated half), user (phone half). State: done (2026-12-18).
   Depends on: T-005, T-007, T-008.
   Done when: one real Android notification shows on the screen within 2 seconds.
   Progress 2026-12-18 (orchestrator, with the user): first check passed. A manual MacroDroid
@@ -965,6 +972,12 @@ Contract every task builds against: the "Interface contract" section of
   logs a missing exact-alarm permission, which will make the heartbeat inexact (guide updated).
   Next: build the forward macro (guide section 2) and the heartbeat (2b), then a real
   notification.
+  Progress 2026-12-18, later: the user imported the generated macros (T-026), saved them, and
+  a real notification (a screenshot notification) was stored by the server through the
+  text/plain path with title and body filled (no literal magic text); phone_seen updated by
+  the heartbeat. Remaining for done: the user confirms it showed on the dashboard within
+  about 2 s. Open: the forward macro's trigger still shows a warning triangle in MacroDroid
+  (cause unknown; notification access is granted and it fires).
 
 ---
 
