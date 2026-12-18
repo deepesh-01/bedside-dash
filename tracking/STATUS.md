@@ -4,8 +4,8 @@ Read this first, every session. Update it after each meaningful step, not at end
 
 ---
 
-Phase: **BUILD**, milestones 1 and 2 done; milestone 3 (phone) pending.
-Last updated: 2026-12-18
+Phase: **BUILD**, v1 working end to end (phone to dashboard); T-014 and T-027 open.
+Last updated: 2026-12-18 (session close)
 
 ## Where things stand
 
@@ -37,9 +37,12 @@ Never commit tokens, real notification samples, LAN IPs or WiFi names.
 
 ## Next action
 
-Push the local commits (ask the user). Then rebase T-014 onto main and review it with the bulb
-free. T-027 any time.
+Read session-logs/HANDOFF_2026-12-18.md. Ask the user the open questions below, then T-027
+(no bulb), then T-014 when the bulb is free.
 
 ## Open questions for the user
 
-- Scrub the LAN IPs from git history (force-push to public main) or leave history as is?
+- Push the 8 local commits to GitHub?
+- LAN IPs in old git history: leave them, or rewrite and force-push?
+- Router brand, for the DHCP reservation walkthrough.
+- What the warning triangle on the MacroDroid forward trigger says.

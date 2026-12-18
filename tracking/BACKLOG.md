@@ -531,7 +531,7 @@ Contract every task builds against: the "Interface contract" section of
 
 - **T-007** — Phone setup guide `docs/05-phone-setup.md`, written from the T-006 findings:
   install the app, set the URL and token, run a test POST, and fix the firewall prompt.
-  Owner: orchestrator. State: todo. Depends on: T-006, T-002.
+  Owner: orchestrator. State: done (2026-12-18). Depends on: T-006, T-002.
   Notes (2026-12-17): drafted in docs/05-phone-setup.md, covering the main macro, the heartbeat
   macro (2b), leaving and coming back, and the DHCP reservation. Finalise during T-009 once
   MacroDroid cleartext HTTP is confirmed on the real phone.
@@ -987,6 +987,23 @@ Move finished tasks here with the date and who verified them, so the file stays 
 
 - **T-000** — Captured the idea and ran the requirements interview. Done 2026-12-17.
   Approved by the user.
+
+- **T-021** — Option+F / Esc full screen. Done 2026-12-17, privacy-reviewer PASS (b3c2c05).
+- **T-019** — "phone · Nm ago" line. Done 2026-12-18, privacy-reviewer PASS (d6ca241).
+- **T-022** — keepalive removed from music colour sends. Done 2026-12-18, privacy-reviewer
+  PASS plus a 180 s real-bulb measurement (40180f8).
+- **T-023** — keepalive removed from feed dismiss and clear. Done 2026-12-18,
+  privacy-reviewer PASS (f03269a).
+- **T-024, T-025** — plain-text notify body and its tests. Done 2026-12-18, privacy-reviewer
+  PASS (2bcf7db).
+- **T-028** — run.sh app window instead of kiosk. Done 2026-12-18, privacy-reviewer PASS
+  (0748f4a). Real Brave window not yet seen by the user.
+- **T-026** — MacroDroid macros generated and imported. Done 2026-12-18, verified on the
+  user's phone (files live outside the repo).
+- **T-009** — real Android notification on the dashboard. Done 2026-12-18, verified by the
+  user (3894a7f).
+- **T-007** — phone setup guide. Done 2026-12-18, proven by T-009.
+  (Each task's full entry stays above for its notes and review record.)
 
 ## Dropped
 
